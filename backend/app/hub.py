@@ -1,0 +1,164 @@
+"""WebSocket fan-out hub with optional Redis Pub/Sub, distributed leader lock, and rate limiting."""
+import asyncio
+import collections
+import json
+import logging
+import time
+from typing import Any
+
+from app.config import INSTANCE_ID, REDIS_URL
+
+logger = logging.getLogger("krikbuzz.hub")
+
+
+class MatchHub:
+    def __init__(self) -> None:
+        self.subs: dict[str, set[asyncio.Queue]] = collections.defaultdict(set)
+        self.redis: Any = None
+        self._listener_task: asyncio.Task | None = None
+        self._local_hits: dict[int, collections.deque] = collections.defaultdict(collections.deque)
+        self._scoreboard_cache: dict[str, tuple[int, dict]] = {}
+
+    async def start(self) -> None:
+        if not REDIS_URL:
+            return
+        try:
+            import redis.asyncio as aioredis
+
+            self.redis = aioredis.from_url(REDIS_URL, decode_responses=True)
+            await self.redis.ping()
+            self._listener_task = asyncio.create_task(self._redis_listener())
+            logger.info("Connected to Redis Pub/Sub at %s (instance=%s)", REDIS_URL, INSTANCE_ID)
+        except Exception as exc:
+            logger.warning("Redis unavailable (%s); falling back to in-process hub", exc)
+            self.redis = None
+
+    async def stop(self) -> None:
+        if self._listener_task:
+            self._listener_task.cancel()
+            try:
+                await self._listener_task
+            except asyncio.CancelledError:
+                pass
+            self._listener_task = None
+        if self.redis:
+            try:
+                await self.redis.aclose()
+            except Exception:
+                pass
+            self.redis = None
+
+    def subscribe(self, match_id: str) -> asyncio.Queue:
+        q: asyncio.Queue = asyncio.Queue(maxsize=2048)
+        self.subs[match_id].add(q)
+        return q
+
+    def unsubscribe(self, match_id: str, q: asyncio.Queue) -> None:
+        self.subs[match_id].discard(q)
+
+    def _local_fanout(self, match_id: str, msg: dict) -> None:
+        if msg.get("type") == "ball" and "scoreboard" in msg:
+            self._scoreboard_cache[match_id] = (msg["seq"], msg["scoreboard"])
+        for q in list(self.subs[match_id]):
+            try:
+                q.put_nowait(msg)
+            except asyncio.QueueFull:
+                # Drop slow/stalled consumer queue rather than blocking all fans
+                self.subs[match_id].discard(q)
+
+    async def publish(self, match_id: str, msg: dict) -> None:
+        if msg.get("type") == "ball" and "scoreboard" in msg:
+            self._scoreboard_cache[match_id] = (msg["seq"], msg["scoreboard"])
+
+        if self.redis:
+            try:
+                await self.redis.publish(f"krikbuzz:match:{match_id}", json.dumps(msg))
+                return
+            except Exception as exc:
+                logger.warning("Redis publish failed (%s); using local fan-out", exc)
+        self._local_fanout(match_id, msg)
+
+    async def _redis_listener(self) -> None:
+        pubsub = self.redis.pubsub()
+        await pubsub.psubscribe("krikbuzz:match:*")
+        try:
+            async for raw in pubsub.listen():
+                if raw.get("type") != "pmessage":
+                    continue
+                channel = raw.get("channel", "")
+                match_id = channel.rsplit(":", 1)[-1]
+                try:
+                    msg = json.loads(raw["data"])
+                except Exception:
+                    continue
+                self._local_fanout(match_id, msg)
+        except asyncio.CancelledError:
+            await pubsub.punsubscribe("krikbuzz:match:*")
+            await pubsub.aclose()
+            raise
+
+    async def acquire_leader_lock(self, ttl_seconds: int = 10) -> bool:
+        """Ensure only one instance runs the simulator when scaled across multiple workers/nodes."""
+        if not self.redis:
+            return True
+        key = "krikbuzz:sim:leader"
+        try:
+            acquired = await self.redis.set(key, INSTANCE_ID, nx=True, ex=ttl_seconds)
+            if acquired:
+                return True
+            current = await self.redis.get(key)
+            if current == INSTANCE_ID:
+                await self.redis.expire(key, ttl_seconds)
+                return True
+            return False
+        except Exception:
+            return True
+
+    async def check_rate_limit(self, user_id: int, limit: int = 5, window_seconds: int = 10) -> bool:
+        """Return True if allowed, False if rate-limited."""
+        if self.redis:
+            try:
+                now_ms = int(time.time() * 1000)
+                cutoff = now_ms - window_seconds * 1000
+                key = f"krikbuzz:rl:chat:{user_id}"
+                pipe = self.redis.pipeline()
+                pipe.zremrangebyscore(key, 0, cutoff)
+                pipe.zcard(key)
+                _, count = await pipe.execute()
+                if count >= limit:
+                    return False
+                member = f"{now_ms}:{time.monotonic_ns()}"
+                pipe2 = self.redis.pipeline()
+                pipe2.zadd(key, {member: now_ms})
+                pipe2.expire(key, window_seconds + 2)
+                await pipe2.execute()
+                return True
+            except Exception:
+                pass
+
+        now = time.monotonic()
+        hits = self._local_hits[user_id]
+        while hits and now - hits[0] > window_seconds:
+            hits.popleft()
+        if len(hits) >= limit:
+            return False
+        hits.append(now)
+        return True
+
+    def get_cached_scoreboard(self, match_id: str, expected_seq: int | None = None) -> dict | None:
+        entry = self._scoreboard_cache.get(match_id)
+        if not entry:
+            return None
+        seq, data = entry
+        if expected_seq is not None and seq != expected_seq:
+            return None
+        return data
+
+    def set_cached_scoreboard(self, match_id: str, seq: int, data: dict) -> None:
+        self._scoreboard_cache[match_id] = (seq, data)
+
+    def clear_cache(self, match_id: str) -> None:
+        self._scoreboard_cache.pop(match_id, None)
+
+
+hub = MatchHub()

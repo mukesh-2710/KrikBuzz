@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: krikbuzz-live
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - {key: DATABASE_URL, sync: false}      # Neon: postgresql+asyncpg://...
+      - {key: REDIS_URL, sync: false}         # Optional Upstash/Render Redis: redis://...
+      - {key: JWT_SECRET, generateValue: true}
+      - {key: ADMIN_EMAIL, sync: false}
+      - {key: ADMIN_PASSWORD, sync: false}
+      - {key: GEMINI_API_KEY, sync: false}
+      - {key: SIM_AUTOSTART, value: "1"}
