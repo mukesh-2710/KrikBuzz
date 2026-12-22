@@ -43,6 +43,7 @@ export type OverSummary = {
   wickets: number
   legalBalls: number
   bowler: string
+  cumRuns?: number
 }
 
 export type RecentBallChip = {
@@ -71,6 +72,7 @@ export type Board = {
   batters: BatterStat[]
   bowlers: BowlerStat[]
   overSummary: OverSummary[]
+  prevOverSummary?: OverSummary[]
   recentBalls: RecentBallChip[]
   fallOfWickets: { wicket: number; score: number; over: string; batter: string; bowler: string }[]
   lastSeq: number
@@ -110,6 +112,16 @@ export type InningsSummaryItem = {
   score: string
   highlights: string[]
   createdAt?: string
+}
+
+export type ServiceStatus = {
+  status: string
+  instance: string
+  redis: boolean
+  aiProvider: string
+  simRunning: boolean
+  seq: number
+  clients: number
 }
 
 export async function api<T = any>(path: string, opts: RequestInit = {}): Promise<T> {

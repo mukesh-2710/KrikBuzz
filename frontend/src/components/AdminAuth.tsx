@@ -1,5 +1,5 @@
-import { FormEvent, useState } from 'react'
-import { post, User } from '../api'
+import { FormEvent, useCallback, useEffect, useState } from 'react'
+import { api, post, ServiceStatus, User } from '../api'
 
 export function AuthCard({
   onUser,
@@ -105,14 +105,22 @@ export function AdminPanel({
   onStepped: () => void
   fail: (e: unknown) => void
 }) {
-  const [status, setStatus] = useState<{ running: boolean; seq: number; clients: number } | null>(null)
+  const [health, setHealth] = useState<ServiceStatus | null>(null)
   const [busy, setBusy] = useState(false)
+
+  const loadStatus = useCallback(() => {
+    api<ServiceStatus>('/status').then(setHealth).catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    loadStatus()
+  }, [loadStatus])
 
   const runAction = async (action: 'start' | 'stop' | 'step') => {
     setBusy(true)
     try {
-      const res = await post('/matches/demo/simulate', { action })
-      setStatus(res)
+      await post('/matches/demo/simulate', { action })
+      loadStatus()
       if (action === 'step') onStepped()
     } catch (e) {
       fail(e)
@@ -123,7 +131,12 @@ export function AdminPanel({
 
   return (
     <section aria-label="Admin Simulator Control">
-      <h2>Admin Simulator Control</h2>
+      <div className="section-head">
+        <h2>Admin &amp; Live Health</h2>
+        <button type="button" className="mini-btn" onClick={loadStatus}>
+          Refresh
+        </button>
+      </div>
       <div className="row">
         <button type="button" className="pri" disabled={busy} onClick={() => runAction('start')}>
           Start
@@ -135,11 +148,28 @@ export function AdminPanel({
           +1 Ball
         </button>
       </div>
-      <p className="m">
-        {status
-          ? `Running: ${status.running} · Seq #${status.seq} · Connected sockets: ${status.clients}`
-          : 'Server enforces admin role on POST /api/matches/demo/simulate.'}
-      </p>
+      {health ? (
+        <div className="health-grid">
+          <div>
+            <span className="m">Simulator</span>
+            <b>{health.simRunning ? 'Running' : 'Paused'} · #{health.seq}</b>
+          </div>
+          <div>
+            <span className="m">WS Clients</span>
+            <b>{health.clients}</b>
+          </div>
+          <div>
+            <span className="m">Redis Pub/Sub</span>
+            <b>{health.redis ? 'enabled' : 'in-memory fallback'}</b>
+          </div>
+          <div>
+            <span className="m">AI Provider</span>
+            <b>{health.aiProvider === 'fallback' ? 'deterministic fallback' : health.aiProvider}</b>
+          </div>
+        </div>
+      ) : (
+        <p className="m">Server enforces admin role on POST /api/matches/demo/simulate.</p>
+      )}
     </section>
   )
 }

@@ -86,7 +86,15 @@ export function Scoreboard({
 
         {board.overSummary.length > 0 && (
           <div className="worm-wrap" aria-label={`Runs per over across ${board.overSummary.length} overs`}>
-            <div className="m">Runs by over</div>
+            <div className="section-head" style={{ marginBottom: 4 }}>
+              <span className="m">Runs by over & chase pace</span>
+              {board.prevOverSummary && board.prevOverSummary.length > 0 && (
+                <span className="m">
+                  <span style={{ color: 'var(--green)' }}>● Inn {board.innings}</span> ·{' '}
+                  <span style={{ color: 'var(--muted)' }}>-- Inn {board.innings - 1}</span>
+                </span>
+              )}
+            </div>
             <div className="over-bars">
               {board.overSummary.slice(-12).map((ov) => {
                 const h = Math.max(12, Math.round((ov.runs / maxOverRuns) * 44))
@@ -100,6 +108,7 @@ export function Scoreboard({
                 )
               })}
             </div>
+            <ChaseSparkline current={board.overSummary} previous={board.prevOverSummary} />
           </div>
         )}
 
@@ -195,5 +204,55 @@ export function Scoreboard({
         </section>
       )}
     </>
+  )
+}
+
+function ChaseSparkline({
+  current,
+  previous,
+}: {
+  current: Board['overSummary']
+  previous?: Board['prevOverSummary']
+}) {
+  if (current.length < 2 && (!previous || previous.length < 2)) return null
+  const width = 320
+  const height = 48
+  const maxOvers = Math.max(
+    current[current.length - 1]?.over || 1,
+    previous?.[previous.length - 1]?.over || 1,
+    2
+  )
+  const maxRuns = Math.max(
+    20,
+    ...current.map((o) => o.cumRuns ?? 0),
+    ...(previous || []).map((o) => o.cumRuns ?? 0)
+  )
+  const toPoints = (list: NonNullable<Board['prevOverSummary']>) => {
+    const pts = list.map((o) => {
+      const x = ((o.over / maxOvers) * (width - 12) + 6).toFixed(1)
+      const y = (height - 6 - ((o.cumRuns ?? 0) / maxRuns) * (height - 12)).toFixed(1)
+      return `${x},${y}`
+    })
+    return `6,${height - 6} ` + pts.join(' ')
+  }
+
+  return (
+    <svg
+      className="sparkline-svg"
+      viewBox={`0 0 ${width} ${height}`}
+      role="img"
+      aria-label="Cumulative run rate comparison sparkline"
+    >
+      {previous && previous.length > 0 && (
+        <polyline
+          fill="none"
+          stroke="#6b7f99"
+          strokeWidth="2"
+          strokeDasharray="4 3"
+          points={toPoints(previous)}
+        />
+      )}
+      <polyline fill="none" stroke="#22e07a" strokeWidth="2.5" points={toPoints(current)} />
+    </svg>
   )
 }

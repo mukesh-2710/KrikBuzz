@@ -63,8 +63,16 @@ class MatchHub:
             try:
                 q.put_nowait(msg)
             except asyncio.QueueFull:
-                # Drop slow/stalled consumer queue rather than blocking all fans
+                # Signal slow/stalled consumer to disconnect & reconnect cleanly with since=<last_sent>
                 self.subs[match_id].discard(q)
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+                try:
+                    q.put_nowait(None)
+                except asyncio.QueueFull:
+                    pass
 
     async def publish(self, match_id: str, msg: dict) -> None:
         if msg.get("type") == "ball" and "scoreboard" in msg:

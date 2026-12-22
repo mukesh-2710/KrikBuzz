@@ -7,14 +7,15 @@ from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai import answer_match_question, moderate_chat
+from app.ai import active_ai_provider, answer_match_question, moderate_chat
 from app.auth import create_token_payload, get_current_user, hash_password, require_admin, verify_password
 from app.config import ADMIN_EMAIL, ADMIN_PASSWORD, CORS_ORIGINS, INSTANCE_ID, SIM_AUTOSTART
 from app.db import Base, Ball, ChatMessage, InningsSummary, Prediction, PushSubscription, SessionLocal, User, engine, get_db
 from app.hub import hub
-from app.scoreboard import TEAM_NAMES, ball_to_dict, compute_scoreboard
+from app.scoreboard import TEAM_NAMES, ball_to_dict, compute_over_summary, compute_scoreboard
 from app.simulator import BUCKETS, sim
 
 
@@ -96,6 +97,7 @@ async def service_status():
         "status": "ok",
         "instance": INSTANCE_ID,
         "redis": bool(hub.redis),
+        "aiProvider": active_ai_provider(),
         "simRunning": bool(sim.task),
         "seq": sim.seq,
         "clients": len(hub.subs["demo"]),
@@ -139,15 +141,16 @@ async def list_matches():
 
 
 async def fetch_balls_since(db: AsyncSession, match_id: str, since: int, limit: int = 5000) -> list[Ball]:
+    effective_since = max(0, since)
     return (
         await db.execute(
-            select(Ball).where(Ball.match_id == match_id, Ball.seq > since).order_by(Ball.seq).limit(limit)
+            select(Ball).where(Ball.match_id == match_id, Ball.seq > effective_since).order_by(Ball.seq).limit(limit)
         )
     ).scalars().all()
 
 
 @app.get("/api/matches/{match_id}/balls")
-async def get_balls(match_id: str, since: int = Query(0, ge=0), limit: int = Query(5000, ge=1, le=10000), db: AsyncSession = Depends(get_db)):
+async def get_balls(match_id: str, since: int = Query(0), limit: int = Query(5000, ge=1, le=10000), db: AsyncSession = Depends(get_db)):
     rows = await fetch_balls_since(db, match_id, since, limit=limit)
     return {"balls": [ball_to_dict(b) for b in rows]}
 
@@ -158,9 +161,12 @@ async def match_ws(websocket: WebSocket, matchId: str = "demo", since: int = 0):
     # 1) Subscribe FIRST so any ball committed during DB replay is buffered in `q`
     q = hub.subscribe(matchId)
     try:
-        last_sent = since
+        effective_since = max(0, since)
         async with SessionLocal() as db:
-            replay = await fetch_balls_since(db, matchId, since)
+            db_max_seq = int((await db.execute(select(func.max(Ball.seq)).where(Ball.match_id == matchId))).scalar() or 0)
+            replay = await fetch_balls_since(db, matchId, effective_since)
+        # If client passed since > db_max_seq, clamp last_sent so future live balls aren't skipped
+        last_sent = min(effective_since, db_max_seq)
         for b in replay:
             await websocket.send_json(ball_to_dict(b))
             last_sent = b.seq
@@ -172,6 +178,9 @@ async def match_ws(websocket: WebSocket, matchId: str = "demo", since: int = 0):
             except asyncio.TimeoutError:
                 await websocket.send_json({"type": "ping"})
                 continue
+            if msg is None:
+                await websocket.close(code=1008, reason="Slow consumer")
+                break
             if msg.get("type") == "ball":
                 seq = msg.get("seq", 0)
                 if seq <= last_sent:
@@ -193,13 +202,16 @@ async def _load_match_fact_sheet(db: AsyncSession, match_id: str) -> dict:
         await db.execute(select(Ball).where(Ball.match_id == match_id, Ball.innings == inn).order_by(Ball.seq))
     ).scalars().all()
     prev_runs = None
+    prev_ov_summary: list[dict] = []
     if inn % 2 == 0:
-        prev_runs = (
+        prev_balls = (
             await db.execute(
-                select(func.sum(Ball.total)).where(Ball.match_id == match_id, Ball.innings == inn - 1)
+                select(Ball).where(Ball.match_id == match_id, Ball.innings == inn - 1).order_by(Ball.seq)
             )
-        ).scalar() or 0
-    return compute_scoreboard(balls, inn, int(prev_runs) if prev_runs is not None else None)
+        ).scalars().all()
+        prev_runs = sum(b.total for b in prev_balls)
+        prev_ov_summary = compute_over_summary(prev_balls)
+    return compute_scoreboard(balls, inn, prev_runs, prev_ov_summary)
 
 
 @app.get("/api/matches/{match_id}/scoreboard")
@@ -268,7 +280,7 @@ async def create_prediction(
     )
     try:
         await db.commit()
-    except Exception:
+    except IntegrityError:
         await db.rollback()
         raise HTTPException(status_code=409, detail="You already predicted this over")
 

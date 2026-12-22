@@ -105,7 +105,7 @@ export default function App() {
     }
   }, [])
 
-  const status = useLiveMatch(
+  const { status, replayNotice, simulatingGap, simulateReconnect } = useLiveMatch(
     (ball, isLiveEvent) => {
       setBalls((prev) => {
         const withoutDup = prev.filter((x) => x.seq !== ball.seq)
@@ -203,6 +203,15 @@ export default function App() {
         <div className="header-actions">
           <button
             type="button"
+            className="mini-btn"
+            disabled={simulatingGap}
+            onClick={simulateReconnect}
+            title="Disconnect WebSocket for 5 seconds and verify lossless replay"
+          >
+            {simulatingGap ? 'Replaying in 5s…' : '↻ Simulate Reconnect'}
+          </button>
+          <button
+            type="button"
             className={'mini-btn ' + (alertsOn ? 'alerts-on' : '')}
             onClick={toggleAlerts}
             aria-pressed={alertsOn}
@@ -229,6 +238,12 @@ export default function App() {
       {err && (
         <div className="err" role="alert">
           {err}
+        </div>
+      )}
+
+      {replayNotice && (
+        <div className="replay-banner" role="status" aria-live="polite">
+          ⚡ {replayNotice}
         </div>
       )}
 

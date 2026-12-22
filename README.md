@@ -2,7 +2,7 @@
 
 Real-time, mobile-first cricket match centre with WebSocket ball fan-out, lossless reconnect replay, over predictions, AI-moderated fan chat, grounded "Ask the match" Q&A, Redis multi-instance pub/sub, and offline PWA support.
 
-See [ARCHITECTURE.md](./ARCHITECTURE.md) for the system diagram, relational data model, reconnect replay proof, anti-hallucination design, and 100k-fan scaling analysis.
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for the system diagram and data model, and [WALKTHROUGH.md](./WALKTHROUGH.md) for the deep-dive interview guide (`hub.py`, `simulator.py`, `scoreboard.py`, `ai.py`, replay proof, anti-hallucination verifier, and 100k-fan scaling).
 
 ## Tech Stack
 - **Frontend**: React 18, TypeScript, Vite, PWA Service Worker + Web Speech API + Web Notifications
@@ -46,10 +46,17 @@ PYTHONPATH=. pytest -v
 python tests/load_test.py --http http://127.0.0.1:8000 --clients 50 --admin-email admin@example.com --admin-password AdminPass123
 ```
 
+## Live Deployment & Verification
+- **Live URL**: `<add-your-render-url-after-deploy>`
+- **Render Keep-Alive Note**: Render free tier spins down after ~15 minutes of inactivity. Ping `GET /api/health` a few minutes before your demo/judging window to keep the instance warm.
+- **50-Client WebSocket Load Test Results** (`backend/tests/load_test.py`):
+  - Local `uvicorn` (`50` concurrent clients, `ws://127.0.0.1:8019`): **50/50 delivered, 0 errors** — `min: 133.8 ms`, `median: 154.6 ms`, `max: 165.9 ms` (`< 1000 ms` SLA).
+  - Live Render (`wss://<your-render-host>`): *Run `python tests/load_test.py --http https://<your-render-host> --clients 50 --admin-email ... --admin-password ...` after deploying and paste the observed min/median/max latencies here.*
+
 ## Environment Variables & Test Logins
 - Copy `.env.example` to `.env` (never commit `.env`).
 - **Fan account**: Sign up via `POST /api/auth/signup` or the UI (`role="fan"` enforced server-side).
-- **Admin account**: Bootstrapped on startup from `ADMIN_EMAIL` and `ADMIN_PASSWORD` env vars (`role="admin"`).
+- **Admin account**: Bootstrapped on startup from `ADMIN_EMAIL` and `ADMIN_PASSWORD` env vars (`role="admin"`). For local dev/compose: `admin@example.com` / `AdminPass123`.
 
 ## Required API Contract
 - `GET /api/health` → `{"status": "ok"}`

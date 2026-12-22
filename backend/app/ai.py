@@ -31,6 +31,16 @@ def _has_llm() -> bool:
     return bool(GEMINI_API_KEY or GROQ_API_KEY or OPENROUTER_API_KEY)
 
 
+def active_ai_provider() -> str:
+    if GEMINI_API_KEY:
+        return "gemini"
+    if GROQ_API_KEY:
+        return "groq"
+    if OPENROUTER_API_KEY:
+        return "openrouter"
+    return "fallback"
+
+
 async def _call_llm(system_prompt: str, user_prompt: str, timeout: float = 3.5, max_tokens: int = 160) -> str | None:
     if not _has_llm():
         return None
@@ -181,12 +191,24 @@ async def generate_commentary(ball: Any, scoreboard: dict | None = None) -> str:
     return line
 
 
+_LEET_MAP = str.maketrans("013457@$!", "oieastasi")
+
+
+def _normalize_for_moderation(text: str) -> str:
+    lowered = text.lower().translate(_LEET_MAP)
+    # Remove punctuation inside obfuscated words like f.u.c.k or i-d-i-o-t
+    no_punct = re.sub(r"[.\-_/*]+", "", lowered)
+    # Collapse 2+ repeated characters (e.g. stuuuupid -> stupid, idiooot -> idiot)
+    collapsed_single = re.sub(r"(.)\1+", r"\1", no_punct)
+    return f"{no_punct} {collapsed_single}"
+
+
 async def moderate_chat(text: str) -> tuple[bool, str]:
     """Return (allowed, reason). Fast deterministic check first, then optional LLM check."""
     cleaned = text.strip()
     if not cleaned:
         return False, "Empty message"
-    if PROFANITY_RE.search(cleaned):
+    if PROFANITY_RE.search(cleaned) or PROFANITY_RE.search(_normalize_for_moderation(cleaned)):
         return False, "Message blocked by moderation"
 
     key = cleaned.lower()

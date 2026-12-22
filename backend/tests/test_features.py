@@ -225,3 +225,83 @@ def test_full_contract_auth_predictions_replay_and_chat():
         assert "/" in ask_score
         ask_toss = client.post("/api/matches/demo/ask", json={"question": "Who won the toss?"}).json()["answer"]
         assert "can't answer" in ask_toss.lower()
+
+        # Edge case: since=-1 on REST & WS returns valid ordered balls without 422
+        assert client.get("/api/matches/demo/balls?since=-1").json()["balls"][0]["seq"] == 1
+        with client.websocket_connect("/ws?matchId=demo&since=-1") as ws_neg:
+            assert next_ball(ws_neg)["seq"] == 1
+
+        # Edge case: since ahead of DB does NOT skip future live balls
+        cur_seq = client.get("/api/matches").json()[0]["seq"]
+        with client.websocket_connect(f"/ws?matchId=demo&since={cur_seq + 500}") as ws_ahead:
+            client.post("/api/matches/demo/simulate", json={"action": "step"}, headers=admin_h)
+            live_after_ahead = next_ball(ws_ahead)
+            assert live_after_ahead["seq"] == cur_seq + 1
+
+        # Edge case: cross-innings prediction isolation (innings+1 over 1 allowed even if innings over 1 locked)
+        assert (
+            client.post("/api/matches/demo/predictions", json={"innings": inn + 1, "over": 1, "bucket": "6-10"}, headers=fan_h).status_code
+            == 201
+        )
+
+        # Edge case: leetspeak / punctuation / repeated-char profanity bypass blocked (422)
+        for bypass in ("y0u 1d!0t", "f.u.c.k this", "stuuuupid bowler"):
+            assert client.post("/api/matches/demo/chat", json={"text": bypass}, headers=fan_h).status_code == 422
+
+
+def test_zero_overs_rates_and_sixth_ball_extras():
+    import math
+
+    # 0.0 overs with wide must not produce NaN or Infinity (innings 1 has no target; innings 2 has finite RRR)
+    board1 = compute_scoreboard([_make_ball(1, inn=1, over=1, ball=0, kind="wd", bat_runs=0, extras=1)], innings=1)
+    assert board1["overs"] == "0.0"
+    assert board1["runRate"] == 0.0
+    assert board1["requiredRate"] is None
+
+    board2 = compute_scoreboard([_make_ball(1, inn=2, over=1, ball=0, kind="wd", bat_runs=0, extras=1)], innings=2, prev_innings_runs=150)
+    assert board2["overs"] == "0.0"
+    assert board2["runRate"] == 0.0
+    assert math.isfinite(board2["requiredRate"])
+
+    # Extras on 6th ball (0.5 -> wide) keeps over open at 1 and over_done == False
+    sim_local = BallSimulator(seed=1)
+    for _ in range(5):
+        _, over_done, _ = sim_local.apply("1")
+        assert over_done is False
+    wide_ball, over_done_wd, _ = sim_local.apply("wd")
+    assert wide_ball["over_number"] == 1
+    assert wide_ball["ball_in_over"] == 5
+    assert over_done_wd is False
+    sixth_legal, over_done_6, _ = sim_local.apply("0")
+    assert sixth_legal["ball_in_over"] == 6
+    assert over_done_6 is True
+
+
+@pytest.mark.asyncio
+async def test_slow_client_backpressure_and_llm_timeout_failover(monkeypatch):
+    from app.ai import generate_commentary, moderate_chat
+
+    # Slow client queue overflow removes queue and pushes None sentinel to force clean WS close
+    test_hub = MatchHub()
+    q = test_hub.subscribe("demo")
+    for i in range(2048):
+        q.put_nowait({"type": "ball", "seq": i})
+    await test_hub.publish("demo", {"type": "ball", "seq": 2049})
+    assert q not in test_hub.subs["demo"]
+    while not q.empty():
+        item = q.get_nowait()
+    assert item is None
+
+    # Simulated Gemini 503/timeout spike falls back cleanly to deterministic logic
+    async def failing_llm(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr("app.ai._has_llm", lambda: True)
+    monkeypatch.setattr("app.ai._call_llm", failing_llm)
+
+    b = _make_ball(1, bat_runs=6)
+    comm = await generate_commentary(b, {"runs": 6, "wickets": 0})
+    assert "SIX" in comm
+    ok, _ = await moderate_chat("Great six by Rohit Sharma!")
+    assert ok is True
+

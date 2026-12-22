@@ -18,7 +18,30 @@ def format_overs(legal_balls: int) -> str:
     return f"{legal_balls // 6}.{legal_balls % 6}"
 
 
-def compute_scoreboard(balls: list[Any], innings: int, prev_innings_runs: int | None = None) -> dict:
+def compute_over_summary(balls: list[Any]) -> list[dict]:
+    over_totals: dict[int, dict] = collections.OrderedDict()
+    cum_runs = 0
+    for b in balls:
+        cum_runs += b.total
+        ov = over_totals.setdefault(
+            b.over_number,
+            {"over": b.over_number, "runs": 0, "wickets": 0, "legalBalls": 0, "bowler": b.bowler, "cumRuns": cum_runs},
+        )
+        ov["runs"] += b.total
+        ov["cumRuns"] = cum_runs
+        if b.wicket:
+            ov["wickets"] += 1
+        if b.legal:
+            ov["legalBalls"] += 1
+    return list(over_totals.values())
+
+
+def compute_scoreboard(
+    balls: list[Any],
+    innings: int,
+    prev_innings_runs: int | None = None,
+    prev_over_summary: list[dict] | None = None,
+) -> dict:
     """Compute scorecard, batter/bowler stats, over totals, and rates strictly from Ball rows."""
     if not balls or innings <= 0:
         return {
@@ -37,6 +60,7 @@ def compute_scoreboard(balls: list[Any], innings: int, prev_innings_runs: int | 
             "batters": [],
             "bowlers": [],
             "overSummary": [],
+            "prevOverSummary": [],
             "recentBalls": [],
             "fallOfWickets": [],
             "lastSeq": 0,
@@ -101,9 +125,10 @@ def compute_scoreboard(balls: list[Any], innings: int, prev_innings_runs: int | 
 
         ov = over_totals.setdefault(
             b.over_number,
-            {"over": b.over_number, "runs": 0, "wickets": 0, "legalBalls": 0, "bowler": b.bowler},
+            {"over": b.over_number, "runs": 0, "wickets": 0, "legalBalls": 0, "bowler": b.bowler, "cumRuns": running_runs},
         )
         ov["runs"] += b.total
+        ov["cumRuns"] = running_runs
         if b.wicket:
             ov["wickets"] += 1
         if b.legal:
@@ -156,6 +181,7 @@ def compute_scoreboard(balls: list[Any], innings: int, prev_innings_runs: int | 
         "batters": list(batters.values()),
         "bowlers": list(bowlers.values()),
         "overSummary": list(over_totals.values()),
+        "prevOverSummary": prev_over_summary or [],
         "recentBalls": recent_balls,
         "fallOfWickets": fall_of_wickets,
         "lastSeq": last_ball.seq,

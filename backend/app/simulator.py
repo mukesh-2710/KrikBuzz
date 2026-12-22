@@ -9,7 +9,7 @@ from app.ai import generate_commentary, generate_innings_summary
 from app.config import SIM_INTERVAL, SIM_SEED
 from app.db import Ball, InningsSummary, Prediction, SessionLocal
 from app.hub import hub
-from app.scoreboard import ball_to_dict, compute_scoreboard
+from app.scoreboard import ball_to_dict, compute_over_summary, compute_scoreboard
 
 logger = logging.getLogger("krikbuzz.sim")
 
@@ -294,7 +294,15 @@ class BallSimulator:
                         select(Ball).where(Ball.match_id == "demo", Ball.innings == current_inn).order_by(Ball.seq)
                     )
                 ).scalars().all()
-                sb = compute_scoreboard(inn_balls, current_inn, prev_runs_for_inn)
+                prev_ov_summary: list[dict] = []
+                if current_inn % 2 == 0:
+                    prev_balls = (
+                        await db.execute(
+                            select(Ball).where(Ball.match_id == "demo", Ball.innings == current_inn - 1).order_by(Ball.seq)
+                        )
+                    ).scalars().all()
+                    prev_ov_summary = compute_over_summary(prev_balls)
+                sb = compute_scoreboard(inn_balls, current_inn, prev_runs_for_inn, prev_ov_summary)
 
             payload = ball_to_dict(b, scoreboard=sb)
             await hub.publish("demo", payload)  # Broadcast immediately before async AI commentary
