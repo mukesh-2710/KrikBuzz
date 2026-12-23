@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useRef, useState } from 'react'
-import { ChatMsg, post, User } from '../api'
+import { ChatMsg, del, post, User } from '../api'
 
 export function ChatPanel({
   msgs,
@@ -13,6 +13,7 @@ export function ChatPanel({
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const endRef = useRef<HTMLLIElement>(null)
+  const canModerate = user?.role === 'admin' || user?.role === 'moderator'
 
   useEffect(() => {
     endRef.current?.scrollIntoView?.({ block: 'nearest' })
@@ -33,6 +34,14 @@ export function ChatPanel({
     }
   }
 
+  const removeMsg = async (id: number) => {
+    try {
+      await del(`/matches/demo/chat/${id}`)
+    } catch (err) {
+      fail(err)
+    }
+  }
+
   return (
     <section aria-label="Fan Chat">
       <div className="section-head">
@@ -44,8 +53,20 @@ export function ChatPanel({
           <li className="m">No messages yet. Start the stadium roar!</li>
         ) : (
           msgs.map((m, i) => (
-            <li key={m.id ?? i}>
-              <b>{m.name}</b>: {m.text}
+            <li key={m.id ?? i} className="lb-row">
+              <span>
+                <b>{m.name}</b>: {m.text}
+              </span>
+              {canModerate && m.id && (
+                <button
+                  type="button"
+                  className="mini-btn"
+                  onClick={() => removeMsg(m.id!)}
+                  title="Delete message (moderator/admin)"
+                >
+                  ✕
+                </button>
+              )}
             </li>
           ))
         )}

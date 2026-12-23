@@ -135,6 +135,7 @@ class BallSimulator:
         self.nn = 1
         self.nx = 2
         self._step_lock = asyncio.Lock()
+        self.interval = SIM_INTERVAL
         self.new_innings()
 
     def new_innings(self) -> None:
@@ -319,13 +320,13 @@ class BallSimulator:
     async def loop(self) -> None:
         while True:
             try:
-                if await hub.acquire_leader_lock(ttl_seconds=max(10, int(SIM_INTERVAL * 4))):
+                if await hub.acquire_leader_lock(ttl_seconds=max(10, int(self.interval * 4))):
                     await self.step()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 logger.warning("Simulator loop error: %s", exc)
-            await asyncio.sleep(SIM_INTERVAL)
+            await asyncio.sleep(self.interval)
 
     def start(self) -> None:
         if not self.task or self.task.done():

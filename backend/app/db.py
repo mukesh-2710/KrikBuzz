@@ -23,7 +23,9 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(200), unique=True, index=True)
     name: Mapped[str] = mapped_column(String(80))
     pw: Mapped[str] = mapped_column(String(300))
-    role: Mapped[str] = mapped_column(String(10), default="fan")
+    role: Mapped[str] = mapped_column(String(16), default="fan")
+    is_banned: Mapped[bool] = mapped_column(Boolean, default=False)
+    muted_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Ball(Base):
@@ -76,9 +78,26 @@ class ChatMessage(Base):
     user_id: Mapped[int] = mapped_column(Integer)
     name: Mapped[str] = mapped_column(String(80))
     text: Mapped[str] = mapped_column(String(300))
+    is_deleted: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
     __table_args__ = (Index("ix_chat", "match_id", "created_at"),)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    actor_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    actor_email: Mapped[str] = mapped_column(String(200))
+    actor_role: Mapped[str] = mapped_column(String(16))
+    action: Mapped[str] = mapped_column(String(50))
+    target: Mapped[str] = mapped_column(String(120))
+    outcome: Mapped[str] = mapped_column(String(30))
+    detail: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+    __table_args__ = (Index("ix_audit_created", "created_at"),)
 
 
 class InningsSummary(Base):

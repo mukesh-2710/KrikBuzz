@@ -6,6 +6,7 @@ import {
   ChatMsg,
   InningsSummaryItem,
   LeaderboardEntry,
+  MatchInfoData,
   MyPrediction,
   post,
   readCache,
@@ -16,14 +17,42 @@ import { AdminPanel, AuthCard } from './components/AdminAuth'
 import { AskPanel } from './components/AskPanel'
 import { BallFeed } from './components/BallFeed'
 import { ChatPanel } from './components/ChatPanel'
+import { MatchInfo } from './components/MatchInfo'
 import { Leaderboard, PredictPanel } from './components/PredictPanel'
-import { Scoreboard } from './components/Scoreboard'
+import { ProfilePanel } from './components/ProfilePanel'
+import { LiveSummaryCard, Scoreboard } from './components/Scoreboard'
 import { useLiveMatch } from './useLiveMatch'
+
+type MatchTab =
+  | 'live'
+  | 'commentary'
+  | 'scorecard'
+  | 'info'
+  | 'predictions'
+  | 'chat'
+  | 'ask'
+  | 'profile'
+  | 'admin'
+
+const TAB_LABELS: Record<MatchTab, string> = {
+  live: 'Live',
+  commentary: 'Commentary',
+  scorecard: 'Scorecard',
+  info: 'Match Info',
+  predictions: 'Predictions',
+  chat: 'Fan Chat',
+  ask: 'Ask Match AI',
+  profile: 'Profile',
+  admin: 'Admin',
+}
 
 export default function App() {
   const [user, setUser] = useState<User | null>(() => readCache<User | null>('user', null))
   const [balls, setBalls] = useState<Ball[]>(() => readCache<Ball[]>('kb_cached_balls', []))
   const [board, setBoard] = useState<Board | null>(() => readCache<Board | null>('kb_cached_board', null))
+  const [matchInfo, setMatchInfo] = useState<MatchInfoData | null>(() =>
+    readCache<MatchInfoData | null>('kb_cached_info', null)
+  )
   const [chat, setChat] = useState<ChatMsg[]>([])
   const [lb, setLb] = useState<LeaderboardEntry[]>(() => readCache<LeaderboardEntry[]>('kb_cached_lb', []))
   const [mine, setMine] = useState<MyPrediction[]>([])
@@ -32,13 +61,14 @@ export default function App() {
   )
   const [err, setErr] = useState('')
   const [wicketToast, setWicketToast] = useState('')
-  const [tab, setTab] = useState('live')
+  const [tab, setTab] = useState<MatchTab>('live')
   const [alertsOn, setAlertsOn] = useState<boolean>(() => localStorage.getItem('kb_wicket_alerts') === '1')
   const alertsRef = useRef(alertsOn)
   alertsRef.current = alertsOn
 
   const fail = useCallback((e: unknown) => {
-    setErr((e as Error).message || 'Something went wrong')
+    const message = e instanceof Error ? e.message : String(e || 'Something went wrong')
+    setErr(message)
     window.setTimeout(() => setErr(''), 4500)
   }, [])
 
@@ -47,6 +77,17 @@ export default function App() {
       .then((b) => {
         setBoard(b)
         writeCache('kb_cached_board', b)
+      })
+      .catch(() => {})
+  }, [])
+
+  const loadInfo = useCallback(() => {
+    api<MatchInfoData[]>('/matches')
+      .then((list) => {
+        if (list[0]) {
+          setMatchInfo(list[0])
+          writeCache('kb_cached_info', list[0])
+        }
       })
       .catch(() => {})
   }, [])
@@ -101,7 +142,7 @@ export default function App() {
         new Notification(title, { body, icon: '/icon.svg' })
       }
     } catch {
-      // Ignore notification permission errors in restricted contexts
+      // Ignore notification errors in restricted contexts
     }
   }, [])
 
@@ -120,7 +161,7 @@ export default function App() {
         loadBoard()
       }
       if (isLiveEvent && ball.wicket) {
-        triggerWicketAlert(ball)
+        void triggerWicketAlert(ball)
       }
     },
     (msg) => {
@@ -128,6 +169,8 @@ export default function App() {
         setBalls((prev) => prev.map((b) => (b.seq === msg.seq ? { ...b, commentary: msg.text } : b)))
       } else if (msg.type === 'chat') {
         setChat((prev) => [...prev, msg].slice(-80))
+      } else if (msg.type === 'chat_delete') {
+        setChat((prev) => prev.filter((m) => m.id !== msg.id))
       } else if (msg.type === 'leaderboard') {
         loadLb()
         loadMyPreds()
@@ -142,10 +185,11 @@ export default function App() {
       .then((r) => setChat(r.messages))
       .catch(() => {})
     loadBoard()
+    loadInfo()
     loadLb()
     loadSummaries()
     loadMyPreds()
-  }, [loadBoard, loadLb, loadSummaries, loadMyPreds])
+  }, [loadBoard, loadInfo, loadLb, loadSummaries, loadMyPreds])
 
   const toggleAlerts = async () => {
     if (alertsOn) {
@@ -157,21 +201,21 @@ export default function App() {
       fail(new Error('Notifications are not supported in this browser.'))
       return
     }
-    const perm = await Notification.requestPermission()
-    if (perm !== 'granted') {
-      fail(new Error('Notification permission denied. In-app wicket alerts remain active.'))
-      return
-    }
-    setAlertsOn(true)
-    localStorage.setItem('kb_wicket_alerts', '1')
     try {
+      const perm = await Notification.requestPermission()
+      if (perm !== 'granted') {
+        fail(new Error('Notification permission denied. In-app wicket alerts remain active.'))
+        return
+      }
+      setAlertsOn(true)
+      localStorage.setItem('kb_wicket_alerts', '1')
       const reg = await navigator.serviceWorker?.ready
       const sub = await reg?.pushManager?.getSubscription()
       if (sub) {
         await post('/push/subscribe', { matchId: 'demo', subscription: sub.toJSON() })
       }
     } catch {
-      // VAPID push server optional; SW local notifications still active
+      // Optional VAPID subscription; local SW notification remains active
     }
   }
 
@@ -180,9 +224,20 @@ export default function App() {
     localStorage.removeItem('user')
     setUser(null)
     setMine([])
+    if (tab === 'admin') setTab('live')
   }
 
-  const tabs = ['live', 'predict', 'chat', 'ask', ...(user?.role === 'admin' ? ['admin'] : [])]
+  const tabs: MatchTab[] = [
+    'live',
+    'commentary',
+    'scorecard',
+    'info',
+    'predictions',
+    'chat',
+    'ask',
+    'profile',
+    ...(user?.role === 'admin' ? (['admin'] as MatchTab[]) : []),
+  ]
 
   return (
     <div className="app">
@@ -213,27 +268,48 @@ export default function App() {
           <button
             type="button"
             className={'mini-btn ' + (alertsOn ? 'alerts-on' : '')}
-            onClick={toggleAlerts}
+            onClick={() => void toggleAlerts()}
             aria-pressed={alertsOn}
           >
             {alertsOn ? '🔔 Wicket Alerts On' : '🔕 Wicket Alerts'}
           </button>
           {user ? (
             <>
-              <span className="m user-pill">
+              <button
+                type="button"
+                className="mini-btn user-pill"
+                onClick={() => setTab('profile')}
+                title="Open your fan profile"
+              >
                 {user.name} ({user.role})
-              </span>
+              </button>
               <button type="button" className="mini-btn" onClick={logout}>
                 Log out
               </button>
             </>
           ) : (
-            <button type="button" className="mini-btn" onClick={() => setTab('predict')}>
+            <button type="button" className="mini-btn" onClick={() => setTab('profile')}>
               Sign in
             </button>
           )}
         </div>
       </header>
+
+      <div className="match-tabs" role="tablist" aria-label="Match Center Sections">
+        {tabs.map((t) => (
+          <button
+            key={t}
+            type="button"
+            role="tab"
+            aria-selected={tab === t}
+            aria-current={tab === t ? 'page' : undefined}
+            className={'tab-btn ' + (tab === t ? 'active' : '')}
+            onClick={() => setTab(t)}
+          >
+            {TAB_LABELS[t]}
+          </button>
+        ))}
+      </div>
 
       {err && (
         <div className="err" role="alert">
@@ -253,28 +329,45 @@ export default function App() {
         </div>
       )}
 
-      <nav aria-label="Primary sections">
-        {tabs.map((t) => (
-          <button
-            key={t}
-            type="button"
-            aria-current={tab === t ? 'page' : undefined}
-            onClick={() => setTab(t)}
-          >
-            {t}
-          </button>
-        ))}
-      </nav>
-
-      <main>
-        <div className={'col ' + (tab === 'live' ? 'on' : '')}>
-          <Scoreboard board={board} summaries={summaries} isOffline={status === 'offline'} />
-          <BallFeed balls={balls} />
-        </div>
-
-        <div className={'col ' + (tab === 'predict' ? 'on' : '')}>
-          {!user && (
-            <AuthCard
+      <main className="center-layout">
+        <div className="center-primary">
+          {tab === 'live' && (
+            <>
+              <LiveSummaryCard board={board} isOffline={status === 'offline'} />
+              <BallFeed balls={balls.slice(0, 8)} />
+            </>
+          )}
+          {tab === 'commentary' && <BallFeed balls={balls} />}
+          {tab === 'scorecard' && (
+            <Scoreboard board={board} summaries={summaries} isOffline={status === 'offline'} />
+          )}
+          {tab === 'info' && <MatchInfo info={matchInfo} board={board} connStatus={status} />}
+          {tab === 'predictions' && (
+            <>
+              {!user && (
+                <AuthCard
+                  onUser={(u) => {
+                    setUser(u)
+                    loadMyPreds()
+                  }}
+                  fail={fail}
+                />
+              )}
+              <PredictPanel
+                user={user}
+                board={board}
+                mine={mine}
+                onPredicted={loadMyPreds}
+                fail={fail}
+              />
+              <Leaderboard lb={lb} />
+            </>
+          )}
+          {tab === 'chat' && <ChatPanel msgs={chat} user={user} fail={fail} />}
+          {tab === 'ask' && <AskPanel fail={fail} />}
+          {tab === 'profile' && (
+            <ProfilePanel
+              user={user}
               onUser={(u) => {
                 setUser(u)
                 loadMyPreds()
@@ -282,29 +375,16 @@ export default function App() {
               fail={fail}
             />
           )}
-          <PredictPanel
-            user={user}
-            board={board}
-            mine={mine}
-            onPredicted={loadMyPreds}
-            fail={fail}
-          />
-          <Leaderboard lb={lb} />
-        </div>
-
-        <div className={'col ' + (tab === 'chat' || tab === 'ask' || tab === 'admin' ? 'on' : '')}>
-          <div className={tab === 'ask' ? '' : 'desktop-only-block'}>
-            <AskPanel fail={fail} />
-          </div>
-          <div className={tab === 'chat' ? '' : 'desktop-only-block'}>
-            <ChatPanel msgs={chat} user={user} fail={fail} />
-          </div>
-          {user?.role === 'admin' && (
-            <div className={tab === 'admin' ? '' : 'desktop-only-block'}>
-              <AdminPanel onStepped={loadBoard} fail={fail} />
-            </div>
+          {tab === 'admin' && user?.role === 'admin' && (
+            <AdminPanel onStepped={loadBoard} fail={fail} />
           )}
         </div>
+
+        <aside className="center-sidebar" aria-label="Live Engagement">
+          {tab !== 'ask' && <AskPanel fail={fail} />}
+          {tab !== 'chat' && <ChatPanel msgs={chat} user={user} fail={fail} />}
+          {tab !== 'predictions' && <Leaderboard lb={lb} />}
+        </aside>
       </main>
     </div>
   )

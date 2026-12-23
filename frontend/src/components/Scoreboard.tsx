@@ -1,12 +1,10 @@
 import { Board, InningsSummaryItem } from '../api'
 
-export function Scoreboard({
+export function LiveSummaryCard({
   board,
-  summaries,
   isOffline,
 }: {
   board: Board | null
-  summaries: InningsSummaryItem[]
   isOffline: boolean
 }) {
   if (!board) {
@@ -19,17 +17,160 @@ export function Scoreboard({
 
   const maxOverRuns = Math.max(12, ...board.overSummary.map((o) => o.runs))
   const activeBatters = board.batters.filter((b) => !b.out)
+  const leadBowler = board.bowlers.length > 0 ? board.bowlers[board.bowlers.length - 1] : null
+
+  return (
+    <section aria-label="Live Match Summary" aria-live="polite" className="card-score">
+      {board.matchComplete && board.matchResult && (
+        <div className="result-banner" role="status">
+          🏆 Match Complete · {board.matchResult} (Demo loops into next innings automatically)
+        </div>
+      )}
+
+      <div className="score-top">
+        <div>
+          <div className="eyebrow">
+            {board.battingTeam} vs {board.bowlingTeam} · Innings {board.innings}
+            {isOffline ? ' · Offline Snapshot' : ''}
+          </div>
+          <div className="big">
+            {board.runs}/{board.wickets} <span className="ov">({board.overs} ov)</span>
+          </div>
+        </div>
+        <div className="rate-box">
+          <div>
+            <span className="m">CRR</span> <b>{board.runRate.toFixed(2)}</b>
+          </div>
+          {board.target !== null && (
+            <div>
+              <span className="m">Target</span> <b>{board.target}</b>
+            </div>
+          )}
+          {board.requiredRate !== null && (
+            <div>
+              <span className="m">RRR</span> <b>{board.requiredRate.toFixed(2)}</b>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {board.target !== null && !board.matchComplete && (
+        <p className="chase-line">
+          Need {Math.max(0, board.target - board.runs)} run(s) from {Math.max(0, 120 - board.legalBalls)} ball(s)
+        </p>
+      )}
+
+      <div className="mini-creases">
+        {activeBatters.map((bat) => (
+          <span key={bat.name} className="crease-pill">
+            🏏 {bat.name}* <b>{bat.runs}</b> ({bat.balls})
+          </span>
+        ))}
+        {leadBowler && (
+          <span className="crease-pill">
+            ⚾ {leadBowler.name} <b>{leadBowler.wickets}/{leadBowler.runs}</b> ({leadBowler.overs})
+          </span>
+        )}
+      </div>
+
+      {board.recentBalls.length > 0 && (
+        <div className="recent-strip" aria-label="Recent deliveries">
+          <span className="m">Recent:</span>
+          {board.recentBalls.map((rb) => (
+            <span
+              key={rb.seq}
+              className={
+                'chip ' +
+                (rb.wicket
+                  ? 'chip-w'
+                  : rb.total >= 6
+                    ? 'chip-6'
+                    : rb.total >= 4
+                      ? 'chip-4'
+                      : rb.kind === 'wd' || rb.kind === 'nb'
+                        ? 'chip-ex'
+                        : '')
+              }
+              title={`Over ${rb.over - 1}.${rb.ball}`}
+            >
+              {rb.label}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {board.overSummary.length > 0 && (
+        <div className="worm-wrap" aria-label={`Runs per over across ${board.overSummary.length} overs`}>
+          <div className="section-head" style={{ marginBottom: 4 }}>
+            <span className="m">Runs by over &amp; chase pace</span>
+            {board.prevOverSummary && board.prevOverSummary.length > 0 && (
+              <span className="m">
+                <span style={{ color: 'var(--green)' }}>● Inn {board.innings}</span> ·{' '}
+                <span style={{ color: 'var(--muted)' }}>-- Inn {board.innings - 1}</span>
+              </span>
+            )}
+          </div>
+          <div className="over-bars">
+            {board.overSummary.slice(-12).map((ov) => {
+              const h = Math.max(12, Math.round((ov.runs / maxOverRuns) * 44))
+              return (
+                <div
+                  key={ov.over}
+                  className="over-col"
+                  title={`Over ${ov.over}: ${ov.runs} runs, ${ov.wickets} wkt (${ov.bowler})`}
+                >
+                  <div className="over-bar-track">
+                    <div className={'over-bar ' + (ov.wickets > 0 ? 'has-w' : '')} style={{ height: `${h}px` }} />
+                  </div>
+                  <span className="over-lbl">{ov.over}</span>
+                </div>
+              )
+            })}
+          </div>
+          <ChaseSparkline current={board.overSummary} previous={board.prevOverSummary} />
+        </div>
+      )}
+    </section>
+  )
+}
+
+export function Scoreboard({
+  board,
+  summaries,
+  isOffline,
+}: {
+  board: Board | null
+  summaries: InningsSummaryItem[]
+  isOffline: boolean
+}) {
+  if (!board) {
+    return (
+      <section aria-label="Scorecard loading">
+        <div className="skel" aria-busy="true" />
+      </section>
+    )
+  }
+
+  const activeBatters = board.batters.filter((b) => !b.out)
   const completedBatters = board.batters.filter((b) => b.out)
   const orderedBatters = [...activeBatters, ...completedBatters]
+  const ex = board.extrasDetail
 
   return (
     <>
-      <section aria-label="Live Scoreboard" aria-live="polite" className="card-score">
+      <section aria-label="Detailed Scorecard" aria-live="polite" className="card-score">
+        {board.matchComplete && board.matchResult && (
+          <div className="result-banner" role="status">
+            🏆 Match Complete · {board.matchResult}
+          </div>
+        )}
+
         <div className="score-top">
           <div>
             <div className="eyebrow">
-              {board.battingTeam} vs {board.bowlingTeam} · Innings {board.innings}
-              {isOffline ? ' · Offline Snapshot' : ''}
+              {board.battingTeam} · Innings {board.innings}
+              {board.inningsComplete ? ' (Completed)' : ' (Batting)'}
+              {isOffline ? ' · Offline' : ''}
             </div>
             <div className="big">
               {board.runs}/{board.wickets} <span className="ov">({board.overs} ov)</span>
@@ -51,66 +192,6 @@ export function Scoreboard({
             )}
           </div>
         </div>
-
-        {board.target !== null && (
-          <p className="chase-line">
-            Need {Math.max(0, board.target - board.runs)} run(s) from {Math.max(0, 120 - board.legalBalls)} ball(s)
-          </p>
-        )}
-
-        {board.recentBalls.length > 0 && (
-          <div className="recent-strip" aria-label="Recent deliveries">
-            <span className="m">Recent:</span>
-            {board.recentBalls.map((rb) => (
-              <span
-                key={rb.seq}
-                className={
-                  'chip ' +
-                  (rb.wicket
-                    ? 'chip-w'
-                    : rb.total >= 6
-                      ? 'chip-6'
-                      : rb.total >= 4
-                        ? 'chip-4'
-                        : rb.kind === 'wd' || rb.kind === 'nb'
-                          ? 'chip-ex'
-                          : '')
-                }
-                title={`Over ${rb.over - 1}.${rb.ball}`}
-              >
-                {rb.label}
-              </span>
-            ))}
-          </div>
-        )}
-
-        {board.overSummary.length > 0 && (
-          <div className="worm-wrap" aria-label={`Runs per over across ${board.overSummary.length} overs`}>
-            <div className="section-head" style={{ marginBottom: 4 }}>
-              <span className="m">Runs by over & chase pace</span>
-              {board.prevOverSummary && board.prevOverSummary.length > 0 && (
-                <span className="m">
-                  <span style={{ color: 'var(--green)' }}>● Inn {board.innings}</span> ·{' '}
-                  <span style={{ color: 'var(--muted)' }}>-- Inn {board.innings - 1}</span>
-                </span>
-              )}
-            </div>
-            <div className="over-bars">
-              {board.overSummary.slice(-12).map((ov) => {
-                const h = Math.max(12, Math.round((ov.runs / maxOverRuns) * 44))
-                return (
-                  <div key={ov.over} className="over-col" title={`Over ${ov.over}: ${ov.runs} runs, ${ov.wickets} wkt (${ov.bowler})`}>
-                    <div className="over-bar-track">
-                      <div className={'over-bar ' + (ov.wickets > 0 ? 'has-w' : '')} style={{ height: `${h}px` }} />
-                    </div>
-                    <span className="over-lbl">{ov.over}</span>
-                  </div>
-                )
-              })}
-            </div>
-            <ChaseSparkline current={board.overSummary} previous={board.prevOverSummary} />
-          </div>
-        )}
 
         <div className="tw">
           <table>
@@ -137,7 +218,11 @@ export function Scoreboard({
                   <tr key={bat.name} className={!bat.out ? 'active-row' : ''}>
                     <td>
                       {bat.name}
-                      {!bat.out ? ' *' : <span className="m"> (out)</span>}
+                      {!bat.out ? (
+                        ' *'
+                      ) : (
+                        <span className="m"> ({bat.dismissedBy ? `b ${bat.dismissedBy}` : 'out'})</span>
+                      )}
                     </td>
                     <td><b>{bat.runs}</b></td>
                     <td>{bat.balls}</td>
@@ -150,12 +235,23 @@ export function Scoreboard({
             </tbody>
           </table>
 
+          <div className="extras-row">
+            <span>
+              <b>Extras:</b> {board.extras}
+              {ex ? ` (wd ${ex.wides}, nb ${ex.noBalls}, b ${ex.byes}, lb ${ex.legByes})` : ''}
+            </span>
+            <span>
+              <b>Total:</b> {board.runs}/{board.wickets} ({board.overs} ov, RR {board.runRate.toFixed(2)})
+            </span>
+          </div>
+
           <table>
             <caption className="sr-only">Bowling scorecard</caption>
             <thead>
               <tr>
                 <th scope="col">Bowler</th>
                 <th scope="col">O</th>
+                <th scope="col">M</th>
                 <th scope="col">R</th>
                 <th scope="col">W</th>
                 <th scope="col">Econ</th>
@@ -166,6 +262,7 @@ export function Scoreboard({
                 <tr key={bowl.name}>
                   <td>{bowl.name}</td>
                   <td>{bowl.overs}</td>
+                  <td>{bowl.maidens ?? 0}</td>
                   <td>{bowl.runs}</td>
                   <td><b>{bowl.wickets}</b></td>
                   <td>{bowl.economy.toFixed(2)}</td>
@@ -176,20 +273,41 @@ export function Scoreboard({
         </div>
 
         {board.fallOfWickets.length > 0 && (
-          <p className="m fow-line">
-            <b>FoW:</b>{' '}
-            {board.fallOfWickets
-              .slice(-4)
-              .map((f) => `${f.score}/${f.wicket} (${f.batter}, ${f.over})`)
-              .join(' · ')}
-          </p>
+          <div className="sub-panel">
+            <h3>Fall of Wickets</h3>
+            <p className="m" style={{ margin: 0 }}>
+              {board.fallOfWickets
+                .map((f) => `${f.score}-${f.wicket} (${f.batter}, ${f.over})`)
+                .join(' · ')}
+            </p>
+          </div>
+        )}
+
+        {board.partnerships && board.partnerships.length > 0 && (
+          <div className="sub-panel">
+            <h3>Partnerships</h3>
+            <ul className="compact-list">
+              {board.partnerships.map((p) => (
+                <li key={p.wicket} className="lb-row">
+                  <span>
+                    <b>Wkt {p.wicket}</b> · {p.batters} {p.active ? <span className="pill live">current</span> : null}
+                  </span>
+                  <span>
+                    <b>{p.runs}</b> runs ({p.balls} balls)
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
       </section>
 
-      {summaries.length > 0 && (
-        <section aria-label="Innings summaries" className="ai">
-          <h2>Innings AI Summaries</h2>
-          {summaries.slice(0, 2).map((sum) => (
+      <section aria-label="Innings summaries" className="ai">
+        <h2>Innings AI Summaries</h2>
+        {summaries.length === 0 ? (
+          <p className="m">No completed innings yet. A 3-highlight AI summary is generated automatically when an innings concludes.</p>
+        ) : (
+          summaries.map((sum) => (
             <div key={sum.innings} className="summary-block">
               <div className="eyebrow">
                 Innings {sum.innings} · {sum.score}
@@ -200,9 +318,9 @@ export function Scoreboard({
                 ))}
               </ul>
             </div>
-          ))}
-        </section>
-      )}
+          ))
+        )}
+      </section>
     </>
   )
 }

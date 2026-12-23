@@ -57,12 +57,17 @@ def compute_scoreboard(
             "target": None,
             "requiredRate": None,
             "extras": 0,
+            "extrasDetail": {"wides": 0, "noBalls": 0, "byes": 0, "legByes": 0},
             "batters": [],
             "bowlers": [],
             "overSummary": [],
             "prevOverSummary": [],
             "recentBalls": [],
             "fallOfWickets": [],
+            "partnerships": [],
+            "inningsComplete": False,
+            "matchComplete": False,
+            "matchResult": None,
             "lastSeq": 0,
         }
 
@@ -70,16 +75,47 @@ def compute_scoreboard(
     wickets = sum(1 for b in balls if b.wicket)
     legal_balls = sum(1 for b in balls if b.legal)
     extras = sum(b.extras for b in balls)
+    extras_detail = {
+        "wides": sum(b.extras for b in balls if b.kind == "wd"),
+        "noBalls": sum(b.extras for b in balls if b.kind == "nb"),
+        "byes": sum(b.extras for b in balls if b.kind == "bye"),
+        "legByes": sum(b.extras for b in balls if b.kind == "lb"),
+    }
 
     batters: dict[str, dict] = {}
     bowlers: dict[str, dict] = {}
     over_totals: dict[int, dict] = collections.OrderedDict()
+    bowler_over_runs: dict[tuple[str, int], dict] = {}
     fall_of_wickets: list[dict] = []
+    partnerships: list[dict] = []
 
+    current_pair: list[str] = []
+    p_runs = 0
+    p_balls = 0
     running_runs = 0
     running_wickets = 0
+
     for b in balls:
         running_runs += b.total
+        new_batter = b.batter not in current_pair
+        if b.batter not in current_pair:
+            if current_pair:
+                partnerships.append(
+                    {
+                        "wicket": running_wickets + 1,
+                        "batters": " & ".join(current_pair),
+                        "runs": p_runs,
+                        "balls": p_balls,
+                        "active": False,
+                    }
+                )
+                p_runs = 0
+                p_balls = 0
+            current_pair.append(b.batter)
+        p_runs += b.total
+        if b.legal:
+            p_balls += 1
+
         if b.wicket:
             running_wickets += 1
 
@@ -107,21 +143,38 @@ def compute_scoreboard(
                     "bowler": b.bowler,
                 }
             )
+            partnerships.append(
+                {
+                    "wicket": running_wickets,
+                    "batters": " & ".join(current_pair) if current_pair else b.batter,
+                    "runs": p_runs,
+                    "balls": p_balls,
+                    "active": bool(new_batter),
+                }
+            )
+            current_pair = [name for name in current_pair if name != b.batter]
+            p_runs = 0
+            p_balls = 0
 
         bowl = bowlers.setdefault(
             b.bowler,
-            {"name": b.bowler, "legal": 0, "runs": 0, "wickets": 0, "wides": 0, "noBalls": 0},
+            {"name": b.bowler, "legal": 0, "maidens": 0, "runs": 0, "wickets": 0, "wides": 0, "noBalls": 0},
         )
         if b.legal:
             bowl["legal"] += 1
-        if b.kind not in ("bye", "lb"):
-            bowl["runs"] += b.total
+        bowl_runs_ball = 0 if b.kind in ("bye", "lb") else b.total
+        bowl["runs"] += bowl_runs_ball
         if b.wicket:
             bowl["wickets"] += 1
         if b.kind == "wd":
             bowl["wides"] += 1
         elif b.kind == "nb":
             bowl["noBalls"] += 1
+
+        bo = bowler_over_runs.setdefault((b.bowler, b.over_number), {"legal": 0, "runs": 0})
+        if b.legal:
+            bo["legal"] += 1
+        bo["runs"] += bowl_runs_ball
 
         ov = over_totals.setdefault(
             b.over_number,
@@ -134,6 +187,21 @@ def compute_scoreboard(
         if b.legal:
             ov["legalBalls"] += 1
 
+    if current_pair and (p_runs > 0 or p_balls > 0):
+        partnerships.append(
+            {
+                "wicket": running_wickets + 1,
+                "batters": " & ".join(current_pair),
+                "runs": p_runs,
+                "balls": p_balls,
+                "active": True,
+            }
+        )
+
+    for (bowler_name, _ov), stats in bowler_over_runs.items():
+        if stats["legal"] == 6 and stats["runs"] == 0:
+            bowlers[bowler_name]["maidens"] += 1
+
     for bat in batters.values():
         bat["strikeRate"] = round((bat["runs"] / bat["balls"]) * 100, 1) if bat["balls"] else 0.0
     for bowl in bowlers.values():
@@ -141,6 +209,18 @@ def compute_scoreboard(
         bowl["economy"] = round(bowl["runs"] / (bowl["legal"] / 6), 2) if bowl["legal"] else 0.0
 
     target = (prev_innings_runs + 1) if (innings % 2 == 0 and prev_innings_runs is not None) else None
+    innings_complete = wickets >= 10 or legal_balls >= 120 or (target is not None and runs >= target)
+    match_complete = (innings % 2 == 0) and innings_complete
+    match_result = None
+    if match_complete and target is not None:
+        bat_team = batting_team_for_innings(innings)
+        bowl_team = bowling_team_for_innings(innings)
+        if runs >= target:
+            match_result = f"{bat_team} won by {10 - wickets} wicket(s)"
+        elif runs == target - 1:
+            match_result = "Match tied"
+        else:
+            match_result = f"{bowl_team} won by {(target - 1) - runs} run(s)"
     req_rate = None
     if target is not None and legal_balls < 120:
         runs_needed = max(0, target - runs)
@@ -178,12 +258,17 @@ def compute_scoreboard(
         "target": target,
         "requiredRate": req_rate,
         "extras": extras,
+        "extrasDetail": extras_detail,
         "batters": list(batters.values()),
         "bowlers": list(bowlers.values()),
         "overSummary": list(over_totals.values()),
         "prevOverSummary": prev_over_summary or [],
         "recentBalls": recent_balls,
         "fallOfWickets": fall_of_wickets,
+        "partnerships": partnerships,
+        "inningsComplete": innings_complete,
+        "matchComplete": match_complete,
+        "matchResult": match_result,
         "lastSeq": last_ball.seq,
     }
 

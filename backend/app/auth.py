@@ -55,11 +55,20 @@ async def get_current_user(
         raise HTTPException(status_code=401, detail="Missing bearer token")
     try:
         payload = jwt.decode(cred.credentials, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-    except jwt.PyJWTError:
+        user_id = int(payload["sub"])
+    except (jwt.PyJWTError, KeyError, ValueError, TypeError):
         raise HTTPException(status_code=401, detail="Invalid or expired token")
-    user = await db.get(User, int(payload["sub"]))
+    user = await db.get(User, user_id)
     if not user:
         raise HTTPException(status_code=401, detail="Unknown user")
+    if user.is_banned:
+        raise HTTPException(status_code=403, detail="Account is banned")
+    return user
+
+
+async def require_moderator_or_admin(user: User = Depends(get_current_user)) -> User:
+    if user.role not in ("admin", "moderator"):
+        raise HTTPException(status_code=403, detail="Moderator or admin only")
     return user
 
 

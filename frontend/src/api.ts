@@ -32,9 +32,12 @@ export type BowlerStat = {
   name: string
   legal: number
   overs: string
+  maidens: number
   runs: number
   wickets: number
   economy: number
+  wides?: number
+  noBalls?: number
 }
 
 export type OverSummary = {
@@ -44,6 +47,14 @@ export type OverSummary = {
   legalBalls: number
   bowler: string
   cumRuns?: number
+}
+
+export type Partnership = {
+  wicket: number
+  batters: string
+  runs: number
+  balls: number
+  active: boolean
 }
 
 export type RecentBallChip = {
@@ -69,13 +80,31 @@ export type Board = {
   target: number | null
   requiredRate: number | null
   extras: number
+  extrasDetail?: { wides: number; noBalls: number; byes: number; legByes: number }
   batters: BatterStat[]
   bowlers: BowlerStat[]
   overSummary: OverSummary[]
   prevOverSummary?: OverSummary[]
   recentBalls: RecentBallChip[]
   fallOfWickets: { wicket: number; score: number; over: string; batter: string; bowler: string }[]
+  partnerships?: Partnership[]
+  inningsComplete?: boolean
+  matchComplete?: boolean
+  matchResult?: string | null
   lastSeq: number
+}
+
+export type MatchInfoData = {
+  id: string
+  title: string
+  status: string
+  format?: string
+  venue?: string
+  innings: number
+  seq: number
+  simRunning?: boolean
+  teams: string[]
+  rosters?: Record<string, string[]>
 }
 
 export type User = {
@@ -114,14 +143,58 @@ export type InningsSummaryItem = {
   createdAt?: string
 }
 
+export type ProfileData = {
+  user: {
+    id: number
+    email: string
+    name: string
+    role: string
+    mutedUntil: string | null
+  }
+  stats: {
+    totalPredictions: number
+    scoredPredictions: number
+    exactHits: number
+    adjacentHits: number
+    accuracyPct: number
+    totalPoints: number
+    leaderboardRank: number | null
+    chatCount: number
+  }
+  predictions: MyPrediction[]
+  recentChats: { id: number; text: string; at: string }[]
+}
+
 export type ServiceStatus = {
   status: string
   instance: string
   redis: boolean
   aiProvider: string
   simRunning: boolean
+  simInterval?: number
   seq: number
   clients: number
+}
+
+export type AdminUserItem = {
+  id: number
+  email: string
+  name: string
+  role: string
+  isBanned: boolean
+  mutedUntil: string | null
+}
+
+export type AuditLogItem = {
+  id: number
+  actorId: number | null
+  actorEmail: string
+  actorRole: string
+  action: string
+  target: string
+  outcome: string
+  detail: string | null
+  createdAt: string
 }
 
 export async function api<T = any>(path: string, opts: RequestInit = {}): Promise<T> {
@@ -143,6 +216,12 @@ export async function api<T = any>(path: string, opts: RequestInit = {}): Promis
 
 export const post = <T = any>(path: string, body: unknown) =>
   api<T>(path, { method: 'POST', body: JSON.stringify(body) })
+
+export const patch = <T = any>(path: string, body: unknown) =>
+  api<T>(path, { method: 'PATCH', body: JSON.stringify(body) })
+
+export const del = <T = any>(path: string) =>
+  api<T>(path, { method: 'DELETE' })
 
 export function readCache<T>(key: string, fallback: T): T {
   try {
