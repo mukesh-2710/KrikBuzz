@@ -22,7 +22,7 @@ def test_startup_config_accepts_strong_explicit_values(monkeypatch):
         ("JWT_SECRET", "", "JWT_SECRET is required"),
         ("JWT_SECRET", "too-short", "at least 32 characters"),
         ("JWT_SECRET", "changemechangemechangemechangeme", "known placeholder"),
-        ("ADMIN_PASSWORD", "weakpassword", "at least 12 characters"),
+        ("ADMIN_PASSWORD", "weak!!", "at least 12 characters"),
         ("ADMIN_PASSWORD", "NoDigitsOrSpecial", "contain a digit"),
         ("ADMIN_PASSWORD", "NoSpecial123", "contain a special character"),
         ("JWT_EXPIRE_HOURS", 0, "between 1 and 24"),
