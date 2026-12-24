@@ -4,6 +4,7 @@ import collections
 import json
 import logging
 import time
+import uuid
 from typing import Any
 
 from app.config import INSTANCE_ID, REDIS_URL
@@ -16,6 +17,9 @@ class MatchHub:
         self.subs: dict[str, set[asyncio.Queue]] = collections.defaultdict(set)
         self.redis: Any = None
         self._listener_task: asyncio.Task | None = None
+        self._control_listener_task: asyncio.Task | None = None
+        self._control_handler: Any = None
+        self._redis_configured = bool(REDIS_URL)
         self._local_hits: dict[int, collections.deque] = collections.defaultdict(collections.deque)
         self._scoreboard_cache: dict[str, tuple[int, dict]] = {}
 
@@ -28,6 +32,7 @@ class MatchHub:
             self.redis = aioredis.from_url(REDIS_URL, decode_responses=True)
             await self.redis.ping()
             self._listener_task = asyncio.create_task(self._redis_listener())
+            self._control_listener_task = asyncio.create_task(self._redis_control_listener())
             logger.info("Connected to Redis Pub/Sub at %s (instance=%s)", REDIS_URL, INSTANCE_ID)
         except Exception as exc:
             logger.warning("Redis unavailable (%s); falling back to in-process hub", exc)
@@ -41,6 +46,13 @@ class MatchHub:
             except asyncio.CancelledError:
                 pass
             self._listener_task = None
+        if self._control_listener_task:
+            self._control_listener_task.cancel()
+            try:
+                await self._control_listener_task
+            except asyncio.CancelledError:
+                pass
+            self._control_listener_task = None
         if self.redis:
             try:
                 await self.redis.aclose()
@@ -105,22 +117,166 @@ class MatchHub:
             await pubsub.aclose()
             raise
 
+    def set_control_handler(self, handler: Any) -> None:
+        self._control_handler = handler
+
     async def acquire_leader_lock(self, ttl_seconds: int = 10) -> bool:
-        """Ensure only one instance runs the simulator when scaled across multiple workers/nodes."""
+        """Atomically acquire or renew a match simulator leader lock owned by this instance."""
+        if not self.redis:
+            return not self._redis_configured
+        key = "krikbuzz:sim:leader"
+        ttl_ms = max(1000, ttl_seconds * 1000)
+        script = """
+        local current = redis.call('GET', KEYS[1])
+        if not current then
+            redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
+            return 1
+        elseif current == ARGV[1] then
+            redis.call('PEXPIRE', KEYS[1], ARGV[2])
+            return 1
+        end
+        return 0
+        """
+        try:
+            return bool(await self.redis.eval(script, 1, key, INSTANCE_ID, ttl_ms))
+        except Exception as exc:
+            logger.warning("Redis leader acquire failed; refusing to run simulator: %s", exc)
+            return False
+
+    async def renew_leader_lock(self, ttl_seconds: int = 10) -> bool:
+        if not self.redis:
+            return not self._redis_configured
+        key = "krikbuzz:sim:leader"
+        script = """
+        if redis.call('GET', KEYS[1]) == ARGV[1] then
+            redis.call('PEXPIRE', KEYS[1], ARGV[2])
+            return 1
+        end
+        return 0
+        """
+        try:
+            return bool(await self.redis.eval(script, 1, key, INSTANCE_ID, max(1000, ttl_seconds * 1000)))
+        except Exception:
+            return False
+
+    async def is_leader(self) -> bool:
+        if not self.redis:
+            return not self._redis_configured
+        try:
+            return await self.redis.get("krikbuzz:sim:leader") == INSTANCE_ID
+        except Exception:
+            return False
+
+    async def release_leader_lock(self) -> bool:
         if not self.redis:
             return True
-        key = "krikbuzz:sim:leader"
+        script = """
+        if redis.call('GET', KEYS[1]) == ARGV[1] then
+            return redis.call('DEL', KEYS[1])
+        end
+        return 0
+        """
         try:
-            acquired = await self.redis.set(key, INSTANCE_ID, nx=True, ex=ttl_seconds)
-            if acquired:
-                return True
-            current = await self.redis.get(key)
-            if current == INSTANCE_ID:
-                await self.redis.expire(key, ttl_seconds)
-                return True
-            return False
+            return bool(await self.redis.eval(script, 1, "krikbuzz:sim:leader", INSTANCE_ID))
         except Exception:
+            return False
+
+    async def set_sim_running(self, running: bool) -> bool:
+        if not self.redis:
+            return not self._redis_configured
+        try:
+            await self.redis.set("krikbuzz:sim:running", "1" if running else "0")
             return True
+        except Exception:
+            return False
+
+    async def is_sim_running(self) -> bool:
+        if not self.redis:
+            return not self._redis_configured
+        try:
+            return (await self.redis.get("krikbuzz:sim:running")) == "1"
+        except Exception:
+            return False
+
+    async def execute_simulator_control(self, action: str) -> dict:
+        if not self.redis:
+            if self._redis_configured:
+                raise RuntimeError("Redis is required for distributed simulator control")
+            if not self._control_handler:
+                raise RuntimeError("Simulator control handler is unavailable")
+            return await self._control_handler(action)
+
+        request_id = uuid.uuid4().hex
+        response_key = f"krikbuzz:sim:control-response:{request_id}"
+        try:
+            await self.redis.publish(
+                "krikbuzz:sim:control",
+                json.dumps({"requestId": request_id, "action": action}),
+            )
+        except Exception as exc:
+            raise RuntimeError(f"Redis simulator control unavailable: {exc}") from exc
+
+        for _ in range(250):
+            raw = await self.redis.get(response_key)
+            if raw:
+                return json.loads(raw)
+            await asyncio.sleep(0.02)
+        raise TimeoutError("Current simulator leader did not respond")
+
+    async def _redis_control_listener(self) -> None:
+        pubsub = self.redis.pubsub()
+        await pubsub.subscribe("krikbuzz:sim:control")
+        try:
+            async for raw in pubsub.listen():
+                if raw.get("type") != "message":
+                    continue
+                try:
+                    command = json.loads(raw["data"])
+                    action = command["action"]
+                    request_id = command["requestId"]
+                except (KeyError, TypeError, json.JSONDecodeError):
+                    continue
+
+                response: dict
+                if action == "start":
+                    owns_leadership = await self.is_leader()
+                    if not owns_leadership:
+                        owns_leadership = await self.acquire_leader_lock(ttl_seconds=15)
+                    if not owns_leadership:
+                        continue
+                    if not await self.set_sim_running(True):
+                        response = {"ok": False, "error": "Could not persist simulator state"}
+                    elif self._control_handler:
+                        response = await self._control_handler("start")
+                    else:
+                        response = {"ok": False, "error": "Simulator control handler unavailable"}
+                elif await self.is_leader():
+                    if action == "stop":
+                        await self.set_sim_running(False)
+                        if self._control_handler:
+                            response = await self._control_handler("stop")
+                        else:
+                            response = {"ok": False, "error": "Simulator control handler unavailable"}
+                        await self.release_leader_lock()
+                    elif action == "step":
+                        if self._control_handler:
+                            response = await self._control_handler("step")
+                        else:
+                            response = {"ok": False, "error": "Simulator control handler unavailable"}
+                    else:
+                        response = {"ok": False, "error": "Invalid simulator action"}
+                else:
+                    continue
+
+                await self.redis.set(
+                    f"krikbuzz:sim:control-response:{request_id}",
+                    json.dumps(response),
+                    ex=5,
+                )
+        except asyncio.CancelledError:
+            await pubsub.unsubscribe("krikbuzz:sim:control")
+            await pubsub.aclose()
+            raise
 
     async def check_rate_limit(self, user_id: int, limit: int = 5, window_seconds: int = 10) -> bool:
         """Return True if allowed, False if rate-limited."""

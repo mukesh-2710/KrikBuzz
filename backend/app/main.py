@@ -4,6 +4,7 @@ from datetime import timedelta
 import json
 import pathlib
 import asyncio
+import logging
 from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
@@ -106,10 +107,20 @@ async def lifespan(app: FastAPI):
             db.add(User(email=ADMIN_EMAIL, name="Admin", pw=hash_password(ADMIN_PASSWORD), role="admin"))
             await db.commit()
 
+    hub.set_control_handler(sim.control)
     await hub.start()
     await sim.restore_from_db()
-    if SIM_AUTOSTART:
-        sim.start()
+    if hub.redis or not hub._redis_configured:
+        await hub.set_sim_running(bool(SIM_AUTOSTART))
+        if SIM_AUTOSTART:
+            if hub.redis:
+                await hub.acquire_leader_lock(ttl_seconds=max(10, int(sim.interval * 4)))
+            sim.start()
+    else:
+        logging.getLogger("krikbuzz.main").error(
+            "Redis is unavailable but REDIS_URL is configured; refusing to start the simulator"
+        )
+        await hub.set_sim_running(False)
     yield
     await sim.stop_async()
     await hub.stop()
@@ -199,7 +210,8 @@ async def service_status(_admin: User = Depends(require_admin)):
         "instance": INSTANCE_ID,
         "redis": bool(hub.redis),
         "aiProvider": active_ai_provider(),
-        "simRunning": bool(sim.task),
+        "simRunning": await hub.is_sim_running(),
+        "leader": await hub.is_leader(),
         "simInterval": sim.interval,
         "seq": sim.seq,
         "clients": len(hub.subs["demo"]),
@@ -250,7 +262,7 @@ async def list_matches():
             "venue": "Simulated Match Centre (Demo)",
             "innings": sim.inn,
             "seq": sim.seq,
-            "simRunning": bool(sim.task),
+            "simRunning": await hub.is_sim_running(),
             "teams": list(TEAM_NAMES),
             "rosters": {TEAM_NAMES[0]: TEAMS[0], TEAM_NAMES[1]: TEAMS[1]},
         }
@@ -679,20 +691,29 @@ async def control_simulator(
 ):
     if match_id != "demo":
         raise HTTPException(status_code=404, detail="Unknown match")
-    if body.action == "start":
-        sim.start()
-        await record_audit(db, actor, "sim_start", f"match:{match_id}", "success")
-        return {"running": bool(sim.task), "seq": sim.seq, "clients": len(hub.subs["demo"])}
-    if body.action == "stop":
-        sim.stop()
-        await record_audit(db, actor, "sim_stop", f"match:{match_id}", "success")
-        return {"running": bool(sim.task), "seq": sim.seq, "clients": len(hub.subs["demo"])}
-    if body.action == "step":
-        ball = await sim.step()
-        await record_audit(db, actor, "sim_step", f"match:{match_id}", "success", f"seq={ball['seq']}")
-        return {"running": bool(sim.task), "seq": sim.seq, "clients": len(hub.subs["demo"]), "ball": ball}
-    await record_audit(db, actor, "sim_invalid", f"match:{match_id}", "error", f"action={body.action}")
-    raise HTTPException(status_code=422, detail="action must be start, stop, or step")
+    if body.action not in ("start", "stop", "step"):
+        await record_audit(db, actor, "sim_invalid", f"match:{match_id}", "error", f"action={body.action}")
+        raise HTTPException(status_code=422, detail="action must be start, stop, or step")
+    try:
+        result = await hub.execute_simulator_control(body.action)
+    except TimeoutError as exc:
+        await record_audit(db, actor, f"sim_{body.action}", f"match:{match_id}", "timeout", str(exc))
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        await record_audit(db, actor, f"sim_{body.action}", f"match:{match_id}", "unavailable", str(exc))
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if not result.get("ok"):
+        await record_audit(db, actor, f"sim_{body.action}", f"match:{match_id}", "error", result.get("error"))
+        raise HTTPException(status_code=409, detail=result.get("error", "Simulator control failed"))
+    await record_audit(
+        db,
+        actor,
+        f"sim_{body.action}",
+        f"match:{match_id}",
+        "success",
+        f"seq={result.get('seq')}",
+    )
+    return {k: v for k, v in result.items() if k != "ok"}
 
 
 @app.get("/api/admin/users")

@@ -320,7 +320,11 @@ class BallSimulator:
     async def loop(self) -> None:
         while True:
             try:
-                if await hub.acquire_leader_lock(ttl_seconds=max(10, int(self.interval * 4))):
+                if (
+                    await hub.acquire_leader_lock(ttl_seconds=max(10, int(self.interval * 4)))
+                    and await hub.is_sim_running()
+                    and await hub.renew_leader_lock(ttl_seconds=max(10, int(self.interval * 4)))
+                ):
                     await self.step()
             except asyncio.CancelledError:
                 raise
@@ -331,6 +335,48 @@ class BallSimulator:
     def start(self) -> None:
         if not self.task or self.task.done():
             self.task = asyncio.create_task(self.loop())
+
+    async def control(self, action: str) -> dict:
+        if action == "start":
+            if self.redis_locked():
+                await hub.acquire_leader_lock(ttl_seconds=max(10, int(self.interval * 4)))
+            if not await hub.set_sim_running(True):
+                return {"ok": False, "error": "Could not persist simulator state"}
+            self.start()
+            return {
+                "ok": True,
+                "running": bool(self.task),
+                "seq": self.seq,
+                "leader": await hub.is_leader(),
+                "clients": len(hub.subs["demo"]),
+            }
+        if action == "stop":
+            await hub.set_sim_running(False)
+            await self.stop_async()
+            await hub.release_leader_lock()
+            return {
+                "ok": True,
+                "running": bool(self.task),
+                "seq": self.seq,
+                "leader": await hub.is_leader(),
+                "clients": len(hub.subs["demo"]),
+            }
+        if action == "step":
+            if not await hub.renew_leader_lock(ttl_seconds=max(10, int(self.interval * 4))):
+                return {"ok": False, "error": "This instance is not the active simulator leader"}
+            ball = await self.step()
+            return {
+                "ok": True,
+                "running": bool(self.task),
+                "seq": self.seq,
+                "leader": await hub.is_leader(),
+                "clients": len(hub.subs["demo"]),
+                "ball": ball,
+            }
+        return {"ok": False, "error": "action must be start, stop, or step"}
+
+    def redis_locked(self) -> bool:
+        return bool(hub.redis)
 
     async def stop_async(self) -> None:
         if self.task:
