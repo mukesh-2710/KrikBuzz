@@ -34,6 +34,26 @@ jobs:
           alembic upgrade head
           alembic downgrade base
           alembic upgrade head
+      - name: Verify adoption of an existing create_all schema
+        working-directory: backend
+        env:
+          DATABASE_URL: sqlite+aiosqlite:///./ci_adopt.db
+          JWT_SECRET: ci-adoption-secret-at-least-32-characters
+          ADMIN_EMAIL: ci-admin@example.com
+          ADMIN_PASSWORD: CiAdminPassword123!
+          PYTHONPATH: .
+        run: |
+          python - <<'PY'
+          import asyncio
+          from app.db import Base, engine
+          async def create_legacy_schema():
+              async with engine.begin() as conn:
+                  await conn.run_sync(Base.metadata.create_all)
+              await engine.dispose()
+          asyncio.run(create_legacy_schema())
+          PY
+          alembic stamp 0001_initial
+          alembic upgrade head
 
   frontend:
     runs-on: ubuntu-latest
