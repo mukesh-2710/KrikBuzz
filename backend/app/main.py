@@ -97,12 +97,11 @@ async def lifespan(app: FastAPI):
     async with SessionLocal() as db:
         existing = (await db.execute(select(User).where(User.email == ADMIN_EMAIL))).scalar_one_or_none()
         if existing:
-            existing.name = "Admin"
-            existing.pw = hash_password(ADMIN_PASSWORD)
-            existing.role = "admin"
-            existing.is_banned = False
-            existing.muted_until = None
-            await db.commit()
+            # Bootstrap identity is reserved as admin, but do not silently rotate
+            # credentials or clear moderation state on every process restart.
+            if existing.role != "admin":
+                existing.role = "admin"
+                await db.commit()
         else:
             db.add(User(email=ADMIN_EMAIL, name="Admin", pw=hash_password(ADMIN_PASSWORD), role="admin"))
             await db.commit()
@@ -121,8 +120,8 @@ app = FastAPI(title="Krikbuzz Live", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 
@@ -141,6 +140,8 @@ class SignupBody(BaseModel):
             raise ValueError("Password must contain an uppercase letter")
         if not any(c.isdigit() for c in password):
             raise ValueError("Password must contain a digit")
+        if not any(not c.isalnum() for c in password):
+            raise ValueError("Password must contain a special character")
         return password
 
 

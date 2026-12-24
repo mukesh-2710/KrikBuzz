@@ -165,7 +165,7 @@ def test_full_contract_auth_predictions_replay_and_chat():
         # Signup always enforces fan role even if role is sent
         s_res = client.post(
             "/api/auth/signup",
-            json={"email": "fan_contract@x.io", "password": "Password123", "name": "FanOne", "role": "admin"},
+            json={"email": "fan_contract@x.io", "password": "Password123!", "name": "FanOne", "role": "admin"},
         )
         assert s_res.status_code == 201
         fan = s_res.json()
@@ -174,7 +174,7 @@ def test_full_contract_auth_predictions_replay_and_chat():
 
         # Duplicate signup -> 409
         assert (
-            client.post("/api/auth/signup", json={"email": "fan_contract@x.io", "password": "Password123", "name": "Dup"}).status_code
+            client.post("/api/auth/signup", json={"email": "fan_contract@x.io", "password": "Password123!", "name": "Dup"}).status_code
             == 409
         )
 
@@ -236,7 +236,7 @@ def test_full_contract_auth_predictions_replay_and_chat():
         assert client.post("/api/matches/demo/chat", json={"text": "you are an idiot"}, headers=fan_h).status_code == 422
         fan2 = client.post(
             "/api/auth/signup",
-            json={"email": "fan2_contract@x.io", "password": "Password123", "name": "FanTwo"},
+            json={"email": "fan2_contract@x.io", "password": "Password123!", "name": "FanTwo"},
         ).json()
         fan2_h = {"Authorization": f"Bearer {fan2['token']}"}
         statuses = [client.post("/api/matches/demo/chat", json={"text": f"Go team {i}!"}, headers=fan2_h).status_code for i in range(6)]

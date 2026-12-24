@@ -71,7 +71,7 @@ def test_auth_jwt_failures_and_rbac_enforcement():
         # Signup cannot assign admin or moderator role
         s1 = client.post(
             "/api/auth/signup",
-            json={"email": "sec_fan1@x.io", "password": "Password123", "name": "SecFan1", "role": "admin"},
+            json={"email": "sec_fan1@x.io", "password": "Password123!", "name": "SecFan1", "role": "admin"},
         )
         assert s1.status_code == 201
         fan1 = s1.json()
@@ -80,14 +80,14 @@ def test_auth_jwt_failures_and_rbac_enforcement():
 
         # Duplicate signup -> 409
         assert (
-            client.post("/api/auth/signup", json={"email": "sec_fan1@x.io", "password": "Password123", "name": "Dup"}).status_code
+            client.post("/api/auth/signup", json={"email": "sec_fan1@x.io", "password": "Password123!", "name": "Dup"}).status_code
             == 409
         )
 
         # Second fan for cross-user privacy checks
         fan2 = client.post(
             "/api/auth/signup",
-            json={"email": "sec_fan2@x.io", "password": "Password123", "name": "SecFan2"},
+            json={"email": "sec_fan2@x.io", "password": "Password123!", "name": "SecFan2"},
         ).json()
         fan2_h = {"Authorization": f"Bearer {fan2['token']}"}
 
@@ -119,11 +119,11 @@ def test_moderator_rbac_ban_mute_and_audit_logs():
 
         mod_user = client.post(
             "/api/auth/signup",
-            json={"email": "mod_user@x.io", "password": "Password123", "name": "ModUser"},
+            json={"email": "mod_user@x.io", "password": "Password123!", "name": "ModUser"},
         ).json()
         target_fan = client.post(
             "/api/auth/signup",
-            json={"email": "target_fan@x.io", "password": "Password123", "name": "TargetFan"},
+            json={"email": "target_fan@x.io", "password": "Password123!", "name": "TargetFan"},
         ).json()
         target_h = {"Authorization": f"Bearer {target_fan['token']}"}
 
@@ -137,7 +137,7 @@ def test_moderator_rbac_ban_mute_and_audit_logs():
             == 200
         )
         # Re-login to get token with updated role
-        mod_login = client.post("/api/auth/login", json={"email": "mod_user@x.io", "password": "Password123"}).json()
+        mod_login = client.post("/api/auth/login", json={"email": "mod_user@x.io", "password": "Password123!"}).json()
         mod_h = {"Authorization": f"Bearer {mod_login['token']}"}
 
         # Moderator CAN delete chat and mute/ban a fan, CANNOT simulate or promote roles or access admin audit logs
@@ -258,7 +258,7 @@ async def test_prediction_scoring_idempotency():
     with TestClient(app) as client:
         fan = client.post(
             "/api/auth/signup",
-            json={"email": "idem_fan@x.io", "password": "Password123", "name": "IdemFan"},
+            json={"email": "idem_fan@x.io", "password": "Password123!", "name": "IdemFan"},
         ).json()
         fan_h = {"Authorization": f"Bearer {fan['token']}"}
         board = client.get("/api/matches/demo/scoreboard").json()
@@ -300,7 +300,7 @@ async def test_ai_rate_limit_before_llm_and_http_429_503_timeout_failover(monkey
     with TestClient(app) as client:
         fan = client.post(
             "/api/auth/signup",
-            json={"email": "rl_llm@x.io", "password": "Password123", "name": "RlFan"},
+            json={"email": "rl_llm@x.io", "password": "Password123!", "name": "RlFan"},
         ).json()
         fan_h = {"Authorization": f"Bearer {fan['token']}"}
 
@@ -363,7 +363,7 @@ def test_xss_payload_stored_inert_in_chat():
     with TestClient(app) as client:
         fan = client.post(
             "/api/auth/signup",
-            json={"email": "xss_fan@x.io", "password": "Password123", "name": "XssFan"},
+            json={"email": "xss_fan@x.io", "password": "Password123!", "name": "XssFan"},
         ).json()
         fan_h = {"Authorization": f"Bearer {fan['token']}"}
         payload = "<script>alert(1)</script> nice shot"

@@ -48,7 +48,21 @@ def validate_startup_config() -> None:
         raise RuntimeError("JWT_SECRET is required")
     if len(JWT_SECRET) < 32:
         raise RuntimeError("JWT_SECRET must be at least 32 characters")
+    if any(JWT_SECRET.lower().startswith(value) for value in ("changeme", "change-me", "secret", "your-secret-key")):
+        raise RuntimeError("JWT_SECRET must not be a known placeholder")
     if not ADMIN_EMAIL or not ADMIN_PASSWORD:
         raise RuntimeError("ADMIN_EMAIL and ADMIN_PASSWORD are required")
     if len(ADMIN_PASSWORD) < 12:
         raise RuntimeError("ADMIN_PASSWORD must be at least 12 characters")
+    if not any(c.islower() for c in ADMIN_PASSWORD):
+        raise RuntimeError("ADMIN_PASSWORD must contain a lowercase letter")
+    if not any(c.isupper() for c in ADMIN_PASSWORD):
+        raise RuntimeError("ADMIN_PASSWORD must contain an uppercase letter")
+    if not any(c.isdigit() for c in ADMIN_PASSWORD):
+        raise RuntimeError("ADMIN_PASSWORD must contain a digit")
+    if not any(not c.isalnum() for c in ADMIN_PASSWORD):
+        raise RuntimeError("ADMIN_PASSWORD must contain a special character")
+    if JWT_EXPIRE_HOURS < 1 or JWT_EXPIRE_HOURS > 24:
+        raise RuntimeError("JWT_EXPIRE_HOURS must be between 1 and 24")
+    if not CORS_ORIGINS or "*" in CORS_ORIGINS:
+        raise RuntimeError("CORS_ORIGINS must contain explicit origins and must not use wildcard")
