@@ -11,5 +11,6 @@ services:
       - {key: JWT_SECRET, generateValue: true}
       - {key: ADMIN_EMAIL, sync: false}
       - {key: ADMIN_PASSWORD, sync: false}
+      - {key: CORS_ORIGINS, sync: false}
       - {key: GEMINI_API_KEY, sync: false}
       - {key: SIM_AUTOSTART, value: "1"}

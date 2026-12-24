@@ -1,3 +1,8 @@
+import os
+os.environ.setdefault("JWT_SECRET", "test-only-jwt-secret-that-is-at-least-32-characters")
+os.environ.setdefault("ADMIN_EMAIL", "admin@test.io")
+os.environ.setdefault("ADMIN_PASSWORD", "AdminPass123!")
+
 from datetime import datetime, timedelta, timezone
 import math
 import httpx

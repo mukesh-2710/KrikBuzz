@@ -13,14 +13,21 @@ def get_database_url() -> str:
     return url
 
 
-JWT_SECRET = os.getenv("JWT_SECRET", "dev-only-secret")
+JWT_SECRET = os.getenv("JWT_SECRET", "").strip()
 JWT_ALGORITHM = "HS256"
 JWT_EXPIRE_HOURS = int(os.getenv("JWT_EXPIRE_HOURS", "12"))
 
 ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "").strip().lower()
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 
-CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
+CORS_ORIGINS = [
+    o.strip()
+    for o in os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173",
+    ).split(",")
+    if o.strip()
+]
 REDIS_URL = os.getenv("REDIS_URL", "").strip()
 
 SIM_AUTOSTART = os.getenv("SIM_AUTOSTART", "1") == "1"
@@ -33,3 +40,15 @@ OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
 LLM_MODEL = os.getenv("LLM_MODEL", "").strip()
 
 INSTANCE_ID = os.getenv("INSTANCE_ID", secrets.token_hex(6))
+
+
+def validate_startup_config() -> None:
+    """Fail fast before binding a server with unsafe or incomplete configuration."""
+    if not JWT_SECRET:
+        raise RuntimeError("JWT_SECRET is required")
+    if len(JWT_SECRET) < 32:
+        raise RuntimeError("JWT_SECRET must be at least 32 characters")
+    if not ADMIN_EMAIL or not ADMIN_PASSWORD:
+        raise RuntimeError("ADMIN_EMAIL and ADMIN_PASSWORD are required")
+    if len(ADMIN_PASSWORD) < 12:
+        raise RuntimeError("ADMIN_PASSWORD must be at least 12 characters")

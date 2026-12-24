@@ -7,6 +7,7 @@ import collections
 import json
 import logging
 import re
+import time
 from typing import Any
 
 import httpx
@@ -14,6 +15,27 @@ import httpx
 from app.config import GEMINI_API_KEY, GROQ_API_KEY, LLM_MODEL, OPENROUTER_API_KEY
 
 logger = logging.getLogger("krikbuzz.ai")
+
+_AI_METRICS: dict[str, int | float] = {
+    "llmCalls": 0,
+    "llmFailures": 0,
+    "llmFallbacks": 0,
+    "unsupportedClaimsRejected": 0,
+    "latencyMsTotal": 0.0,
+}
+
+
+def record_ai_metric(name: str, amount: int | float = 1) -> None:
+    _AI_METRICS[name] = _AI_METRICS.get(name, 0) + amount
+
+
+def get_ai_metrics() -> dict:
+    calls = int(_AI_METRICS["llmCalls"])
+    total = float(_AI_METRICS["latencyMsTotal"])
+    return {
+        **_AI_METRICS,
+        "averageLatencyMs": round(total / calls, 2) if calls else 0.0,
+    }
 
 # High-confidence local moderation patterns (runs in <1ms before optional LLM check)
 PROFANITY_RE = re.compile(
@@ -44,6 +66,8 @@ def active_ai_provider() -> str:
 async def _call_llm(system_prompt: str, user_prompt: str, timeout: float = 3.5, max_tokens: int = 160) -> str | None:
     if not _has_llm():
         return None
+    started = time.perf_counter()
+    record_ai_metric("llmCalls")
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             if GEMINI_API_KEY:
@@ -55,6 +79,7 @@ async def _call_llm(system_prompt: str, user_prompt: str, timeout: float = 3.5, 
                     "generationConfig": {"temperature": 0.2, "maxOutputTokens": max_tokens},
                 }
                 resp = await client.post(url, json=payload)
+                record_ai_metric("latencyMsTotal", (time.perf_counter() - started) * 1000)
                 if resp.status_code == 200:
                     data = resp.json()
                     parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
@@ -83,11 +108,17 @@ async def _call_llm(system_prompt: str, user_prompt: str, timeout: float = 3.5, 
                         "max_tokens": max_tokens,
                     },
                 )
+                record_ai_metric("latencyMsTotal", (time.perf_counter() - started) * 1000)
                 if resp.status_code == 200:
                     data = resp.json()
                     return data["choices"][0]["message"]["content"].strip() or None
     except Exception as exc:
+        record_ai_metric("llmFailures")
+        record_ai_metric("latencyMsTotal", (time.perf_counter() - started) * 1000)
         logger.debug("LLM call failed (%s); falling back to deterministic logic", exc)
+        return None
+    record_ai_metric("llmFailures")
+    record_ai_metric("latencyMsTotal", (time.perf_counter() - started) * 1000)
     return None
 
 
@@ -160,6 +191,42 @@ def verify_grounded_numbers(text: str, fact_sheet: dict) -> bool:
     return found.issubset(allowed)
 
 
+def verify_grounded_claim(text: str, fact_sheet: dict) -> bool:
+    """Check numbers and match identities, in addition to the numeric-only verifier."""
+    if not verify_grounded_numbers(text, fact_sheet):
+        record_ai_metric("unsupportedClaimsRejected")
+        return False
+
+    allowed_names = {
+        str(v)
+        for v in (
+            [b.get("name") for b in fact_sheet.get("batters", [])]
+            + [b.get("name") for b in fact_sheet.get("bowlers", [])]
+            + [
+                fact_sheet.get("battingTeam"),
+                fact_sheet.get("bowlingTeam"),
+                fact_sheet.get("batter"),
+                fact_sheet.get("bowler"),
+            ]
+        )
+        if v
+    }
+    # Reject invented player identities and unsupported dismissal/match claims.
+    for name_match in re.findall(r"\b[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})*\b", text):
+        if name_match not in allowed_names:
+            record_ai_metric("unsupportedClaimsRejected")
+            return False
+
+    unsupported = re.compile(
+        r"\b(caught|bowled|lbw|stumped|run\s*out|toss|stadium|venue|weather|attendance|umpire)\b",
+        re.I,
+    )
+    if unsupported.search(text):
+        record_ai_metric("unsupportedClaimsRejected")
+        return False
+    return True
+
+
 async def generate_commentary(ball: Any, scoreboard: dict | None = None) -> str:
     """Generate 1-line ball commentary from ball data only; always returns a valid line."""
     fallback = deterministic_commentary(ball)
@@ -186,7 +253,8 @@ async def generate_commentary(ball: Any, scoreboard: dict | None = None) -> str:
     if not text:
         return fallback
     line = text.splitlines()[0].strip().strip('"')
-    if not line or len(line) > 260 or not verify_grounded_numbers(line, facts):
+    if not line or len(line) > 260 or not verify_grounded_claim(line, facts):
+        record_ai_metric("llmFallbacks")
         return fallback
     return line
 
@@ -391,8 +459,9 @@ async def answer_match_question(question: str, fact_sheet: dict) -> str:
             timeout=4.0,
             max_tokens=120,
         )
-        if raw and "CANNOT_ANSWER" not in raw and verify_grounded_numbers(raw, fact_sheet):
+        if raw and "CANNOT_ANSWER" not in raw and verify_grounded_claim(raw, fact_sheet):
             return raw
+        record_ai_metric("llmFallbacks")
 
     return REFUSAL_MSG
 
@@ -433,7 +502,7 @@ async def generate_innings_summary(fact_sheet: dict) -> list[str]:
         raw = await _call_llm(sys_p, json.dumps(fact_sheet), timeout=4.0, max_tokens=180)
         if raw:
             lines = [ln.lstrip("-•*0123456789. ").strip() for ln in raw.splitlines() if ln.strip()]
-            if len(lines) >= 3 and all(verify_grounded_numbers(ln, fact_sheet) for ln in lines[:3]):
+            if len(lines) >= 3 and all(verify_grounded_claim(ln, fact_sheet) for ln in lines[:3]):
                 return lines[:3]
 
     return highlights[:3]

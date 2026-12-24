@@ -153,6 +153,60 @@ class MatchHub:
         hits.append(now)
         return True
 
+    async def check_login_limit(self, email: str) -> tuple[bool, int]:
+        key = f"krikbuzz:login:{email.lower().strip()}"
+        now_ms = int(time.time() * 1000)
+        window_ms = 15 * 60 * 1000
+        cutoff = now_ms - window_ms
+        limit = 5
+        if self.redis:
+            try:
+                pipe = self.redis.pipeline()
+                pipe.zremrangebyscore(key, 0, cutoff)
+                pipe.zcard(key)
+                _, count = await pipe.execute()
+                if int(count) >= limit:
+                    return False, max(1, int((window_ms - (now_ms - cutoff)) / 1000))
+                return True, limit - int(count)
+            except Exception:
+                pass
+
+        now = time.monotonic()
+        if not hasattr(self, "_login_hits"):
+            self._login_hits = collections.defaultdict(collections.deque)
+        hits = self._login_hits[email.lower().strip()]
+        while hits and now - hits[0] > 15 * 60:
+            hits.popleft()
+        if len(hits) >= limit:
+            return False, 15 * 60
+        return True, limit - len(hits)
+
+    async def record_login_failure(self, email: str) -> None:
+        key = f"krikbuzz:login:{email.lower().strip()}"
+        now_ms = int(time.time() * 1000)
+        if self.redis:
+            try:
+                pipe = self.redis.pipeline()
+                pipe.zadd(key, {f"{now_ms}:{time.monotonic_ns()}": now_ms})
+                pipe.expire(key, 15 * 60)
+                await pipe.execute()
+                return
+            except Exception:
+                pass
+        if not hasattr(self, "_login_hits"):
+            self._login_hits = collections.defaultdict(collections.deque)
+        self._login_hits[email.lower().strip()].append(time.monotonic())
+
+    async def clear_login_failures(self, email: str) -> None:
+        key = f"krikbuzz:login:{email.lower().strip()}"
+        if self.redis:
+            try:
+                await self.redis.delete(key)
+            except Exception:
+                pass
+        if hasattr(self, "_login_hits"):
+            self._login_hits.pop(email.lower().strip(), None)
+
     def get_cached_scoreboard(self, match_id: str, expected_seq: int | None = None) -> dict | None:
         entry = self._scoreboard_cache.get(match_id)
         if not entry:

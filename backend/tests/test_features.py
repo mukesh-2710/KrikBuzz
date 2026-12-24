@@ -9,7 +9,8 @@ os.environ.setdefault("SIM_INTERVAL", "0.05")
 os.environ.setdefault("SIM_SEED", "42")
 os.environ.setdefault("SIM_AUTOSTART", "0")
 os.environ.setdefault("ADMIN_EMAIL", "admin@test.io")
-os.environ.setdefault("ADMIN_PASSWORD", "AdminPass123")
+os.environ.setdefault("ADMIN_PASSWORD", "AdminPass123!")
+os.environ.setdefault("JWT_SECRET", "test-only-jwt-secret-that-is-at-least-32-characters")
 
 from app.ai import (  # noqa: E402
     answer_match_question,
@@ -134,6 +135,27 @@ async def test_hub_fanout_50_subscribers():
         msg = q.get_nowait()
         assert msg["seq"] == 101
         test_hub.unsubscribe("demo", q)
+
+
+def test_password_policy_and_login_brute_force():
+    with TestClient(app) as client:
+        weak = client.post(
+            "/api/auth/signup",
+            json={"email": "weak@x.io", "password": "password", "name": "Weak"},
+        )
+        assert weak.status_code == 422
+
+        for _ in range(5):
+            res = client.post(
+                "/api/auth/login",
+                json={"email": "brute@x.io", "password": "WrongPassword123"},
+            )
+            assert res.status_code == 401
+        limited = client.post(
+            "/api/auth/login",
+            json={"email": "brute@x.io", "password": "WrongPassword123"},
+        )
+        assert limited.status_code == 429
 
 
 def test_full_contract_auth_predictions_replay_and_chat():

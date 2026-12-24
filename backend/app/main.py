@@ -6,12 +6,12 @@ import pathlib
 import asyncio
 from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai import active_ai_provider, answer_match_question, moderate_chat
+from app.ai import active_ai_provider, answer_match_question, get_ai_metrics, moderate_chat
 from app.auth import (
     create_token_payload,
     get_current_user,
@@ -20,7 +20,14 @@ from app.auth import (
     require_moderator_or_admin,
     verify_password,
 )
-from app.config import ADMIN_EMAIL, ADMIN_PASSWORD, CORS_ORIGINS, INSTANCE_ID, SIM_AUTOSTART
+from app.config import (
+    ADMIN_EMAIL,
+    ADMIN_PASSWORD,
+    CORS_ORIGINS,
+    INSTANCE_ID,
+    SIM_AUTOSTART,
+    validate_startup_config,
+)
 from app.db import (
     AuditLog,
     Base,
@@ -82,16 +89,23 @@ async def record_audit(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    validate_startup_config()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await _ensure_schema_columns(conn)
 
     async with SessionLocal() as db:
-        if ADMIN_EMAIL and ADMIN_PASSWORD:
-            existing = (await db.execute(select(User).where(User.email == ADMIN_EMAIL))).scalar_one_or_none()
-            if not existing:
-                db.add(User(email=ADMIN_EMAIL, name="Admin", pw=hash_password(ADMIN_PASSWORD), role="admin"))
-                await db.commit()
+        existing = (await db.execute(select(User).where(User.email == ADMIN_EMAIL))).scalar_one_or_none()
+        if existing:
+            existing.name = "Admin"
+            existing.pw = hash_password(ADMIN_PASSWORD)
+            existing.role = "admin"
+            existing.is_banned = False
+            existing.muted_until = None
+            await db.commit()
+        else:
+            db.add(User(email=ADMIN_EMAIL, name="Admin", pw=hash_password(ADMIN_PASSWORD), role="admin"))
+            await db.commit()
 
     await hub.start()
     await sim.restore_from_db()
@@ -115,8 +129,19 @@ app.add_middleware(
 # ---------- schemas ----------
 class SignupBody(BaseModel):
     email: str = Field(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-    password: str = Field(min_length=6, max_length=100)
+    password: str = Field(min_length=8, max_length=100)
     name: str = Field(min_length=1, max_length=80)
+
+    @field_validator("password")
+    @classmethod
+    def validate_password_strength(cls, password: str) -> str:
+        if not any(c.islower() for c in password):
+            raise ValueError("Password must contain a lowercase letter")
+        if not any(c.isupper() for c in password):
+            raise ValueError("Password must contain an uppercase letter")
+        if not any(c.isdigit() for c in password):
+            raise ValueError("Password must contain a digit")
+        return password
 
 
 class LoginBody(BaseModel):
@@ -195,11 +220,20 @@ async def signup(body: SignupBody, db: AsyncSession = Depends(get_db)):
 @app.post("/api/auth/login")
 async def login(body: LoginBody, db: AsyncSession = Depends(get_db)):
     email = body.email.strip().lower()
+    allowed, remaining = await hub.check_login_limit(email)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many login attempts. Try again in 15 minutes.",
+        )
     user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
     if not user or not verify_password(body.password, user.pw):
+        await hub.record_login_failure(email)
         raise HTTPException(status_code=401, detail="Invalid email or password")
     if user.is_banned:
+        await hub.record_login_failure(email)
         raise HTTPException(status_code=403, detail="Account is banned")
+    await hub.clear_login_failures(email)
     return create_token_payload(user)
 
 
@@ -293,7 +327,13 @@ async def _load_match_fact_sheet(db: AsyncSession, match_id: str) -> dict:
         ).scalars().all()
         prev_runs = sum(b.total for b in prev_balls)
         prev_ov_summary = compute_over_summary(prev_balls)
-    return compute_scoreboard(balls, inn, prev_runs, prev_ov_summary)
+    board = compute_scoreboard(balls, inn, prev_runs, prev_ov_summary)
+    board["sources"] = {
+        "scorecard": "computed from stored Ball records",
+        "matchMetadata": "match=demo, source=database",
+        "ballHistory": "computed from stored Ball records",
+    }
+    return board
 
 
 @app.get("/api/matches/{match_id}/scoreboard")
@@ -340,6 +380,10 @@ async def create_prediction(
         raise HTTPException(status_code=404, detail="Unknown match")
     if body.bucket not in BUCKETS:
         raise HTTPException(status_code=422, detail="bucket must be 0-5, 6-10 or 11+")
+    if body.innings < sim.inn or body.innings > sim.inn + 1:
+        raise HTTPException(status_code=409, detail="Predictions are locked outside the active or next innings")
+    if body.innings == sim.inn and body.over < sim.over:
+        raise HTTPException(status_code=409, detail="Predictions for this over are locked")
 
     started = (
         await db.execute(
@@ -598,6 +642,11 @@ async def ask_match(match_id: str, body: AskBody, db: AsyncSession = Depends(get
     fact_sheet = await _load_match_fact_sheet(db, match_id)
     answer = await answer_match_question(body.question, fact_sheet)
     return {"answer": answer}
+
+
+@app.get("/api/ai/status")
+async def ai_status():
+    return {"provider": active_ai_provider(), "metrics": get_ai_metrics()}
 
 
 # ---------- push subscription (bonus) ----------

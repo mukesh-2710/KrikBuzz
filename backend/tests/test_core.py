@@ -1,5 +1,12 @@
 import os, time
-os.environ.update(DATABASE_URL="sqlite+aiosqlite:///./test.db", SIM_INTERVAL="0.03", SIM_SEED="7", ADMIN_EMAIL="a@x.io", ADMIN_PASSWORD="AdminPass123")
+os.environ.update(
+    DATABASE_URL="sqlite+aiosqlite:///./test.db",
+    JWT_SECRET="test-only-jwt-secret-that-is-at-least-32-characters",
+    SIM_INTERVAL="0.03",
+    SIM_SEED="7",
+    ADMIN_EMAIL="a@x.io",
+    ADMIN_PASSWORD="AdminPass123!",
+)
 if os.path.exists("test.db"): os.remove("test.db")
 from fastapi.testclient import TestClient
 from app.main import app
@@ -9,7 +16,7 @@ def test_all():
         f = c.post("/api/auth/signup", json={"email": "f@x.io", "password": "Password123!", "name": "Fan"}).json()
         H = {"Authorization": "Bearer " + f["token"]}
         assert c.post("/api/matches/demo/simulate", headers=H).status_code == 403
-        a = c.post("/api/auth/login", json={"email": "a@x.io", "password": "AdminPass123"}).json()
+        a = c.post("/api/auth/login", json={"email": "a@x.io", "password": "AdminPass123!"}).json()
         assert c.post("/api/matches/demo/simulate", headers={"Authorization": "Bearer " + a["token"]}).status_code == 200
         time.sleep(1.5)
         b = c.get("/api/matches/demo/balls?since=0").json()["balls"]; seqs = [x["seq"] for x in b]

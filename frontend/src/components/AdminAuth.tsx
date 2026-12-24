@@ -80,11 +80,11 @@ export function AuthCard({
           />
         </label>
         <label className="field">
-          <span className="m">Password (6+ chars)</span>
+          <span className="m">Password (8+ chars, upper/lower/digit)</span>
           <input
             required
             type="password"
-            minLength={6}
+            minLength={8}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="••••••••"

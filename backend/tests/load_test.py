@@ -1,7 +1,7 @@
 """50-client concurrent WebSocket fan-out and replay latency verifier.
 
 Usage:
-    python tests/load_test.py --http http://127.0.0.1:8000 --clients 50 --admin-email admin@example.com --admin-password AdminPass123
+    python tests/load_test.py --http http://127.0.0.1:8000 --clients 50 --admin-email admin@example.com --admin-password ReplaceWithStrongAdmin123!
 """
 import argparse
 import asyncio
@@ -10,6 +10,14 @@ import statistics
 import time
 import httpx
 import websockets
+
+
+def percentile(values: list[float], pct: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    index = min(len(ordered) - 1, max(0, int(round((pct / 100) * (len(ordered) - 1)))))
+    return ordered[index]
 
 
 async def run_client(ws_url: str, since: int, target_seq: int, latencies: list[float], errors: list[str]) -> None:
@@ -36,7 +44,7 @@ async def main() -> None:
     parser.add_argument("--http", default="http://127.0.0.1:8000")
     parser.add_argument("--clients", type=int, default=50)
     parser.add_argument("--admin-email", default="admin@example.com")
-    parser.add_argument("--admin-password", default="AdminPass123")
+    parser.add_argument("--admin-password", default="ReplaceWithStrongAdmin123!")
     args = parser.parse_args()
 
     ws_base = args.http.replace("https://", "wss://").replace("http://", "ws://")
@@ -47,6 +55,11 @@ async def main() -> None:
         login = await client.post("/api/auth/login", json={"email": args.admin_email, "password": args.admin_password})
         login.raise_for_status()
         token = login.json()["token"]
+        await client.post(
+            "/api/matches/demo/simulate",
+            json={"action": "stop"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
 
         matches = (await client.get("/api/matches")).json()
         head_seq = matches[0]["seq"]
@@ -75,7 +88,10 @@ async def main() -> None:
         print(f"Clients: {args.clients} | Delivered: {len(elapsed_ms)} | Errors: {len(errors)}")
         if elapsed_ms:
             print(
-                f"Latency ms -> min: {min(elapsed_ms)}, median: {statistics.median(elapsed_ms)}, max: {max(elapsed_ms)}"
+                "Latency ms -> "
+                f"p50: {percentile(elapsed_ms, 50)}, p95: {percentile(elapsed_ms, 95)}, "
+                f"p99: {percentile(elapsed_ms, 99)}, max: {max(elapsed_ms)}, "
+                f"median: {statistics.median(elapsed_ms)}"
             )
         if errors:
             print("Sample errors:", errors[:5])
