@@ -20,8 +20,8 @@ describe('AuthCard', () => {
     const password = screen.getByPlaceholderText('••••••••')
     expect(password).toHaveAttribute('minlength', '8')
 
-    await user.type(password, 'Password123')
-    expect(password).toHaveValue('Password123')
+    await user.type(password, 'Password123!')
+    expect(password).toHaveValue('Password123!')
   })
 
   it('shows login mode by default', () => {
