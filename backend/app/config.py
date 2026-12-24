@@ -48,7 +48,7 @@ def validate_startup_config() -> None:
         raise RuntimeError("JWT_SECRET is required")
     if len(JWT_SECRET) < 32:
         raise RuntimeError("JWT_SECRET must be at least 32 characters")
-    if JWT_SECRET.lower() in {"changeme", "change-me", "secret", "your-secret-key"}:
+    if any(JWT_SECRET.lower().startswith(value) for value in ("changeme", "change-me", "secret", "your-secret-key")):
         raise RuntimeError("JWT_SECRET must not be a known placeholder")
     if not ADMIN_EMAIL or not ADMIN_PASSWORD:
         raise RuntimeError("ADMIN_EMAIL and ADMIN_PASSWORD are required")
