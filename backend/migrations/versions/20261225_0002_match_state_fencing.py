@@ -16,6 +16,9 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    bind = op.get_bind()
+    if "match_state" in sa.inspect(bind).get_table_names():
+        return
     op.create_table(
         "match_state",
         sa.Column("match_id", sa.String(length=40), primary_key=True),
@@ -26,4 +29,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    bind = op.get_bind()
+    if "match_state" not in sa.inspect(bind).get_table_names():
+        return
     op.drop_table("match_state")
