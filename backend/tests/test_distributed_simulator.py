@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from app.hub import MatchHub
 from app.main import app
 from app.main import start_simulator_for_lifespan
-from app.simulator import BallSimulator
+from app.simulator import BallSimulator, fencing_token_allows_commit
 from app.db import MatchState, SessionLocal
 from sqlalchemy import select
 
@@ -216,6 +216,13 @@ async def test_simulator_loop_acquires_leadership_only_once(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await sim.loop()
     assert acquire_count == 1
+
+
+def test_fencing_token_comparison_boundaries():
+    assert fencing_token_allows_commit(None, 1000) is True
+    assert fencing_token_allows_commit(999, 998) is False
+    assert fencing_token_allows_commit(999, 999) is True
+    assert fencing_token_allows_commit(999, 1000) is True
 
 
 @pytest.mark.asyncio

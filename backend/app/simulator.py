@@ -32,6 +32,11 @@ def score_bucket(runs: int) -> int:
     return 2
 
 
+def fencing_token_allows_commit(persisted_token: int | None, proposed_token: int) -> bool:
+    """Return whether a leader may write: persisted state may be advanced, but never rolled back."""
+    return persisted_token is None or proposed_token >= persisted_token
+
+
 async def score_over(match_id: str, innings: int, over_number: int) -> None:
     async with SessionLocal() as db:
         runs = (
@@ -318,7 +323,7 @@ class BallSimulator:
                         await db.rollback()
                         await self.restore_from_db()
                         raise RuntimeError("Simulator leadership was lost before ball commit")
-                    if state.fencing_token is not None and token < state.fencing_token:
+                    if not fencing_token_allows_commit(state.fencing_token, token):
                         await db.rollback()
                         await self.restore_from_db()
                         raise RuntimeError("Stale simulator leader rejected by fencing guard")
