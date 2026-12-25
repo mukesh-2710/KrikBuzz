@@ -60,6 +60,8 @@ class MatchState(Base):
     seq: Mapped[int] = mapped_column(Integer, default=0)
     fencing_token: Mapped[int | None] = mapped_column(Integer, nullable=True)
     leader_instance: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    innings: Mapped[int] = mapped_column(Integer, default=1)
+    over_number: Mapped[int] = mapped_column(Integer, default=1)
 
 
 class Prediction(Base):

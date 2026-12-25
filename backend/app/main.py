@@ -5,8 +5,9 @@ import json
 import pathlib
 import asyncio
 import logging
-from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
@@ -35,6 +36,7 @@ from app.db import (
     Ball,
     ChatMessage,
     InningsSummary,
+    MatchState,
     Prediction,
     PushSubscription,
     SessionLocal,
@@ -128,6 +130,7 @@ async def lifespan(app: FastAPI):
             await db.commit()
 
     hub.set_control_handler(sim.control)
+    hub.set_fencing_floor_provider(sim.get_fencing_floor)
     await hub.start()
     await sim.restore_from_db()
     await start_simulator_for_lifespan()
@@ -213,6 +216,31 @@ async def health():
     return {"status": "ok"}
 
 
+@app.get("/api/ready")
+async def readiness(db: AsyncSession = Depends(get_db)):
+    try:
+        await db.execute(text("SELECT 1"))
+        database_ready = True
+    except Exception:
+        database_ready = False
+
+    redis_ready = True
+    if hub.redis:
+        try:
+            await hub.redis.ping()
+        except Exception:
+            redis_ready = False
+    elif hub._redis_configured:
+        redis_ready = False
+
+    ready = database_ready and redis_ready
+    status_code = 200 if ready else 503
+    return JSONResponse(
+        status_code=status_code,
+        content={"status": "ready" if ready else "not_ready", "database": database_ready, "redis": redis_ready},
+    )
+
+
 @app.get("/api/status")
 async def service_status(_admin: User = Depends(require_admin)):
     return {
@@ -235,7 +263,11 @@ async def signup(body: SignupBody, db: AsyncSession = Depends(get_db)):
         raise HTTPException(status_code=409, detail="Email already registered")
     user = User(email=email, name=body.name.strip(), pw=hash_password(body.password), role="fan")
     db.add(user)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Email already registered")
     await db.refresh(user)
     return create_token_payload(user)
 
@@ -403,9 +435,16 @@ async def create_prediction(
         raise HTTPException(status_code=404, detail="Unknown match")
     if body.bucket not in BUCKETS:
         raise HTTPException(status_code=422, detail="bucket must be 0-5, 6-10 or 11+")
-    if body.innings < sim.inn or body.innings > sim.inn + 1:
+
+    cutoff = (
+        await db.execute(select(MatchState).where(MatchState.match_id == match_id).with_for_update())
+    ).scalar_one_or_none()
+    current_innings = cutoff.innings if cutoff else sim.inn
+    current_over = cutoff.over_number if cutoff else sim.over
+
+    if body.innings < current_innings or body.innings > current_innings + 1:
         raise HTTPException(status_code=409, detail="Predictions are locked outside the active or next innings")
-    if body.innings == sim.inn and body.over < sim.over:
+    if body.innings == current_innings and body.over <= current_over:
         raise HTTPException(status_code=409, detail="Predictions for this over are locked")
 
     started = (
@@ -415,7 +454,7 @@ async def create_prediction(
             .where(Ball.match_id == match_id, Ball.innings == body.innings, Ball.over_number == body.over)
         )
     ).scalar()
-    if body.innings < sim.inn or started:
+    if started:
         raise HTTPException(status_code=409, detail="Predictions for this over are locked")
 
     db.add(
@@ -659,22 +698,31 @@ async def delete_chat_message(
 
 # ---------- ask the match ----------
 @app.post("/api/matches/{match_id}/ask")
-async def ask_match(match_id: str, body: AskBody, db: AsyncSession = Depends(get_db)):
+async def ask_match(request: Request, match_id: str, body: AskBody, db: AsyncSession = Depends(get_db)):
     if match_id != "demo":
         raise HTTPException(status_code=404, detail="Unknown match")
+    ip = request.client.host if request.client else "unknown"
+    if not await hub.check_named_limit(f"ask:{ip}", limit=20, window_seconds=60):
+        raise HTTPException(status_code=429, detail="Ask rate limit exceeded")
     fact_sheet = await _load_match_fact_sheet(db, match_id)
     answer = await answer_match_question(body.question, fact_sheet)
     return {"answer": answer}
 
 
 @app.get("/api/ai/status")
-async def ai_status():
+async def ai_status(_admin: User = Depends(require_admin)):
     return {"provider": active_ai_provider(), "metrics": get_ai_metrics()}
 
 
 # ---------- push subscription (bonus) ----------
 @app.post("/api/push/subscribe", status_code=201)
-async def subscribe_push(body: PushSubscribeBody, db: AsyncSession = Depends(get_db)):
+async def subscribe_push(
+    body: PushSubscribeBody,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if body.matchId != "demo":
+        raise HTTPException(status_code=404, detail="Unknown match")
     endpoint = str(body.subscription.get("endpoint", "")).strip()
     if not endpoint:
         raise HTTPException(status_code=422, detail="Subscription endpoint is required")
@@ -683,6 +731,7 @@ async def subscribe_push(body: PushSubscribeBody, db: AsyncSession = Depends(get
         db.add(
             PushSubscription(
                 match_id=body.matchId,
+                user_id=user.id,
                 endpoint=endpoint,
                 subscription_json=json.dumps(body.subscription),
             )

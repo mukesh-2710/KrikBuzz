@@ -126,6 +126,34 @@ async def test_owner_checked_redis_leader_operations():
     assert await hub.is_leader() is False
 
 
+@pytest.mark.asyncio
+async def test_admin_start_reads_persisted_fencing_floor(monkeypatch):
+    hub = MatchHub()
+    hub._redis_configured = True
+
+    async def floor_provider():
+        return 999
+
+    hub.set_fencing_floor_provider(floor_provider)
+    assert await hub.read_fencing_floor() == 999
+
+    captured = {}
+
+    async def is_leader():
+        return False
+
+    async def acquire_leader_lock(ttl_seconds=10, fencing_floor=0):
+        captured["ttl_seconds"] = ttl_seconds
+        captured["fencing_floor"] = fencing_floor
+        return True
+
+    monkeypatch.setattr(hub, "acquire_leader_lock", acquire_leader_lock)
+    monkeypatch.setattr(hub, "is_leader", is_leader)
+
+    assert await hub.acquire_start_leadership(ttl_seconds=15) is True
+    assert captured == {"ttl_seconds": 15, "fencing_floor": 999}
+
+
 def test_admin_control_requires_admin_and_reaches_hub(monkeypatch):
     async def fake_control(action):
         return {"ok": True, "running": action != "stop", "seq": 42}

@@ -307,6 +307,10 @@ async def moderate_chat(text: str) -> tuple[bool, str]:
                     return verdict
             except Exception:
                 pass
+            record_ai_metric("llmFallbacks")
+            return False, "Message blocked because moderation response could not be verified"
+        record_ai_metric("llmFallbacks")
+        return False, "Message blocked because moderation provider is unavailable"
 
     return True, "ok"
 

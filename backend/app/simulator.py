@@ -304,9 +304,12 @@ class BallSimulator:
                     await db.execute(select(MatchState).where(MatchState.match_id == "demo").with_for_update())
                 ).scalar_one_or_none()
                 if state is None:
-                    state = MatchState(match_id="demo", seq=0)
+                    state = MatchState(match_id="demo", seq=0, innings=current_inn, over_number=ball_data["over_number"])
                     db.add(state)
                     await db.flush()
+                else:
+                    state.innings = current_inn
+                    state.over_number = ball_data["over_number"]
 
                 max_seq = (
                     await db.execute(select(func.max(Ball.seq)).where(Ball.match_id == "demo"))

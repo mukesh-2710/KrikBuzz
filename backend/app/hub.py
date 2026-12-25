@@ -19,8 +19,10 @@ class MatchHub:
         self._listener_task: asyncio.Task | None = None
         self._control_listener_task: asyncio.Task | None = None
         self._control_handler: Any = None
+        self._fencing_floor_provider: Any = None
         self._redis_configured = bool(REDIS_URL)
         self._local_hits: dict[int, collections.deque] = collections.defaultdict(collections.deque)
+        self._named_hits: dict[str, collections.deque] = collections.defaultdict(collections.deque)
         self._scoreboard_cache: dict[str, tuple[int, dict]] = {}
 
     async def start(self) -> None:
@@ -119,6 +121,27 @@ class MatchHub:
 
     def set_control_handler(self, handler: Any) -> None:
         self._control_handler = handler
+
+    def set_fencing_floor_provider(self, provider: Any) -> None:
+        self._fencing_floor_provider = provider
+
+    async def read_fencing_floor(self) -> int:
+        if not self._fencing_floor_provider:
+            return 0
+        try:
+            floor = await self._fencing_floor_provider()
+            return max(0, int(floor))
+        except (TypeError, ValueError, RuntimeError):
+            logger.warning("Could not read persisted simulator fencing floor")
+            return 0
+
+    async def acquire_start_leadership(self, ttl_seconds: int = 15) -> bool:
+        if await self.is_leader():
+            return True
+        return await self.acquire_leader_lock(
+            ttl_seconds=ttl_seconds,
+            fencing_floor=await self.read_fencing_floor(),
+        )
 
     async def acquire_leader_lock(self, ttl_seconds: int = 10, fencing_floor: int = 0) -> bool:
         """Atomically acquire or renew a match simulator leader lock owned by this instance."""
@@ -273,9 +296,7 @@ class MatchHub:
 
                 response: dict
                 if action == "start":
-                    owns_leadership = await self.is_leader()
-                    if not owns_leadership:
-                        owns_leadership = await self.acquire_leader_lock(ttl_seconds=15)
+                    owns_leadership = await self.acquire_start_leadership(ttl_seconds=15)
                     if not owns_leadership:
                         continue
                     if not await self.set_sim_running(True):
@@ -319,23 +340,73 @@ class MatchHub:
                 now_ms = int(time.time() * 1000)
                 cutoff = now_ms - window_seconds * 1000
                 key = f"krikbuzz:rl:chat:{user_id}"
-                pipe = self.redis.pipeline()
-                pipe.zremrangebyscore(key, 0, cutoff)
-                pipe.zcard(key)
-                _, count = await pipe.execute()
-                if count >= limit:
-                    return False
+                script = """
+                redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[2])
+                local count = redis.call('ZCARD', KEYS[1])
+                if count >= tonumber(ARGV[3]) then
+                    return 0
+                end
+                redis.call('ZADD', KEYS[1], ARGV[1], ARGV[4])
+                redis.call('EXPIRE', KEYS[1], ARGV[5])
+                return 1
+                """
                 member = f"{now_ms}:{time.monotonic_ns()}"
-                pipe2 = self.redis.pipeline()
-                pipe2.zadd(key, {member: now_ms})
-                pipe2.expire(key, window_seconds + 2)
-                await pipe2.execute()
-                return True
+                allowed = await self.redis.eval(
+                    script,
+                    1,
+                    key,
+                    now_ms,
+                    cutoff,
+                    limit,
+                    member,
+                    window_seconds + 2,
+                )
+                return bool(allowed)
             except Exception:
                 pass
 
         now = time.monotonic()
         hits = self._local_hits[user_id]
+        while hits and now - hits[0] > window_seconds:
+            hits.popleft()
+        if len(hits) >= limit:
+            return False
+        hits.append(now)
+        return True
+
+    async def check_named_limit(self, name: str, limit: int, window_seconds: int) -> bool:
+        if self.redis:
+            try:
+                now_ms = int(time.time() * 1000)
+                cutoff = now_ms - window_seconds * 1000
+                key = f"krikbuzz:rl:named:{name}"
+                script = """
+                redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[2])
+                local count = redis.call('ZCARD', KEYS[1])
+                if count >= tonumber(ARGV[3]) then
+                    return 0
+                end
+                redis.call('ZADD', KEYS[1], ARGV[1], ARGV[4])
+                redis.call('EXPIRE', KEYS[1], ARGV[5])
+                return 1
+                """
+                member = f"{now_ms}:{time.monotonic_ns()}"
+                allowed = await self.redis.eval(
+                    script,
+                    1,
+                    key,
+                    now_ms,
+                    cutoff,
+                    limit,
+                    member,
+                    window_seconds + 2,
+                )
+                return bool(allowed)
+            except Exception:
+                pass
+
+        now = time.monotonic()
+        hits = self._named_hits[name]
         while hits and now - hits[0] > window_seconds:
             hits.popleft()
         if len(hits) >= limit:
@@ -351,13 +422,18 @@ class MatchHub:
         limit = 5
         if self.redis:
             try:
-                pipe = self.redis.pipeline()
-                pipe.zremrangebyscore(key, 0, cutoff)
-                pipe.zcard(key)
-                _, count = await pipe.execute()
-                if int(count) >= limit:
-                    return False, max(1, int((window_ms - (now_ms - cutoff)) / 1000))
-                return True, limit - int(count)
+                script = """
+                redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[2])
+                local count = redis.call('ZCARD', KEYS[1])
+                if count >= tonumber(ARGV[3]) then
+                    return {0, 900}
+                end
+                return {1, tonumber(ARGV[3]) - count}
+                """
+                result = await self.redis.eval(script, 1, key, now_ms, cutoff, limit)
+                allowed = bool(result[0])
+                remaining = int(result[1])
+                return allowed, remaining
             except Exception:
                 pass
 
