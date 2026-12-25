@@ -101,7 +101,10 @@ async def start_simulator_for_lifespan() -> None:
         return
 
     if hub.redis:
-        await hub.acquire_leader_lock(ttl_seconds=max(10, int(sim.interval * 4)))
+        await hub.acquire_leader_lock(
+            ttl_seconds=max(10, int(sim.interval * 4)),
+            fencing_floor=await sim.get_fencing_floor(),
+        )
     sim.start()
 
 

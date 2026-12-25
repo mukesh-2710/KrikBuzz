@@ -120,7 +120,7 @@ class MatchHub:
     def set_control_handler(self, handler: Any) -> None:
         self._control_handler = handler
 
-    async def acquire_leader_lock(self, ttl_seconds: int = 10) -> bool:
+    async def acquire_leader_lock(self, ttl_seconds: int = 10, fencing_floor: int = 0) -> bool:
         """Atomically acquire or renew a match simulator leader lock owned by this instance."""
         if not self.redis:
             return not self._redis_configured
@@ -129,6 +129,11 @@ class MatchHub:
         script = """
         local current = redis.call('GET', KEYS[1])
         local owner_prefix = ARGV[1] .. ':'
+        local fencing_floor = tonumber(ARGV[3]) or 0
+        local counter = tonumber(redis.call('GET', KEYS[2])) or 0
+        if counter < fencing_floor then
+            redis.call('SET', KEYS[2], fencing_floor)
+        end
         if not current then
             local token = redis.call('INCR', KEYS[2])
             redis.call('SET', KEYS[1], owner_prefix .. token, 'PX', ARGV[2])
@@ -147,6 +152,7 @@ class MatchHub:
                 "krikbuzz:sim:fencing",
                 INSTANCE_ID,
                 ttl_ms,
+                max(0, fencing_floor),
             ))
         except Exception as exc:
             logger.warning("Redis leader acquire failed; refusing to run simulator: %s", exc)
