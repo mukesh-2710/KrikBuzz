@@ -32,6 +32,11 @@ def score_bucket(runs: int) -> int:
     return 2
 
 
+def fencing_token_allows_commit(persisted_token: int | None, proposed_token: int) -> bool:
+    """Return whether a leader may write: persisted state may be advanced, but never rolled back."""
+    return persisted_token is None or proposed_token >= persisted_token
+
+
 async def score_over(match_id: str, innings: int, over_number: int) -> None:
     async with SessionLocal() as db:
         runs = (
@@ -214,6 +219,11 @@ class BallSimulator:
                 self.prev = self.runs
                 self.new_innings()
 
+    async def get_fencing_floor(self) -> int:
+        async with SessionLocal() as db:
+            state = await db.get(MatchState, "demo")
+            return int(state.fencing_token or 0) if state else 0
+
     def roll(self) -> str:
         x = self.rng.random() * 99
         for outcome, weight in OUTCOMES:
@@ -294,9 +304,12 @@ class BallSimulator:
                     await db.execute(select(MatchState).where(MatchState.match_id == "demo").with_for_update())
                 ).scalar_one_or_none()
                 if state is None:
-                    state = MatchState(match_id="demo", seq=0)
+                    state = MatchState(match_id="demo", seq=0, innings=current_inn, over_number=ball_data["over_number"])
                     db.add(state)
                     await db.flush()
+                else:
+                    state.innings = current_inn
+                    state.over_number = ball_data["over_number"]
 
                 max_seq = (
                     await db.execute(select(func.max(Ball.seq)).where(Ball.match_id == "demo"))
@@ -309,7 +322,11 @@ class BallSimulator:
                         await db.rollback()
                         await self.restore_from_db()
                         raise RuntimeError("Simulator fencing token unavailable")
-                    if state.fencing_token is not None and state.fencing_token != token:
+                    if not await hub.is_leader():
+                        await db.rollback()
+                        await self.restore_from_db()
+                        raise RuntimeError("Simulator leadership was lost before ball commit")
+                    if not fencing_token_allows_commit(state.fencing_token, token):
                         await db.rollback()
                         await self.restore_from_db()
                         raise RuntimeError("Stale simulator leader rejected by fencing guard")
@@ -351,7 +368,10 @@ class BallSimulator:
     async def loop(self) -> None:
         while True:
             try:
-                owns_leadership = await hub.acquire_leader_lock(ttl_seconds=max(10, int(self.interval * 4)))
+                owns_leadership = await hub.acquire_leader_lock(
+                    ttl_seconds=max(10, int(self.interval * 4)),
+                    fencing_floor=await self.get_fencing_floor(),
+                )
                 if owns_leadership and not await hub.is_sim_running():
                     if self._restored_for_leadership:
                         self._restored_for_leadership = False
@@ -375,7 +395,10 @@ class BallSimulator:
     async def control(self, action: str) -> dict:
         if action == "start":
             if self.redis_locked():
-                await hub.acquire_leader_lock(ttl_seconds=max(10, int(self.interval * 4)))
+                await hub.acquire_leader_lock(
+                    ttl_seconds=max(10, int(self.interval * 4)),
+                    fencing_floor=await self.get_fencing_floor(),
+                )
             if not await hub.set_sim_running(True):
                 return {"ok": False, "error": "Could not persist simulator state"}
             await self.restore_from_db()
@@ -401,7 +424,10 @@ class BallSimulator:
                 "clients": len(hub.subs["demo"]),
             }
         if action == "step":
-            if not await hub.acquire_leader_lock(ttl_seconds=max(10, int(self.interval * 4))):
+            if not await hub.acquire_leader_lock(
+                ttl_seconds=max(10, int(self.interval * 4)),
+                fencing_floor=await self.get_fencing_floor(),
+            ):
                 return {"ok": False, "error": "This instance is not the active simulator leader"}
             if not self._restored_for_leadership:
                 await self.restore_from_db()

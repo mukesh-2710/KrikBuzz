@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from app.hub import MatchHub
 from app.main import app
 from app.main import start_simulator_for_lifespan
-from app.simulator import BallSimulator
+from app.simulator import BallSimulator, fencing_token_allows_commit
 from app.db import MatchState, SessionLocal
 from sqlalchemy import select
 
@@ -23,6 +23,14 @@ class FakeOwnerRedis:
 
     async def eval(self, script, numkeys, key, *args):
         owner = str(args[1]) if numkeys == 2 else str(args[0])
+        if numkeys == 2:
+            current = self.values.get(key)
+            if current is None:
+                self.values[key] = f"{owner}:1"
+                return 1
+            if str(current).startswith(owner + ":"):
+                return 1
+            return 0
         if "INCR" in script:
             current = self.values.get(key)
             if current is None:
@@ -118,6 +126,34 @@ async def test_owner_checked_redis_leader_operations():
     assert await hub.is_leader() is False
 
 
+@pytest.mark.asyncio
+async def test_admin_start_reads_persisted_fencing_floor(monkeypatch):
+    hub = MatchHub()
+    hub._redis_configured = True
+
+    async def floor_provider():
+        return 999
+
+    hub.set_fencing_floor_provider(floor_provider)
+    assert await hub.read_fencing_floor() == 999
+
+    captured = {}
+
+    async def is_leader():
+        return False
+
+    async def acquire_leader_lock(ttl_seconds=10, fencing_floor=0):
+        captured["ttl_seconds"] = ttl_seconds
+        captured["fencing_floor"] = fencing_floor
+        return True
+
+    monkeypatch.setattr(hub, "acquire_leader_lock", acquire_leader_lock)
+    monkeypatch.setattr(hub, "is_leader", is_leader)
+
+    assert await hub.acquire_start_leadership(ttl_seconds=15) is True
+    assert captured == {"ttl_seconds": 15, "fencing_floor": 999}
+
+
 def test_admin_control_requires_admin_and_reaches_hub(monkeypatch):
     async def fake_control(action):
         return {"ok": True, "running": action != "stop", "seq": 42}
@@ -182,7 +218,7 @@ async def test_simulator_loop_acquires_leadership_only_once(monkeypatch):
     sim = BallSimulator(seed=11)
     acquire_count = 0
 
-    async def acquire(ttl_seconds=10):
+    async def acquire(ttl_seconds=10, fencing_floor=0):
         nonlocal acquire_count
         acquire_count += 1
         return True
@@ -208,6 +244,13 @@ async def test_simulator_loop_acquires_leadership_only_once(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await sim.loop()
     assert acquire_count == 1
+
+
+def test_fencing_token_comparison_boundaries():
+    assert fencing_token_allows_commit(None, 1000) is True
+    assert fencing_token_allows_commit(999, 998) is False
+    assert fencing_token_allows_commit(999, 999) is True
+    assert fencing_token_allows_commit(999, 1000) is True
 
 
 @pytest.mark.asyncio
@@ -240,3 +283,40 @@ async def test_stale_fencing_token_rejects_ball_commit(monkeypatch):
     await sim.restore_from_db()
     with pytest.raises(RuntimeError, match="Stale simulator leader"):
         await sim.step()
+
+
+@pytest.mark.asyncio
+async def test_higher_fencing_token_advances_for_legitimate_takeover(monkeypatch):
+    from app.main import hub
+
+    async with SessionLocal() as db:
+        state = (
+            await db.execute(select(MatchState).where(MatchState.match_id == "demo"))
+        ).scalar_one_or_none()
+        if state is None:
+            state = MatchState(match_id="demo", seq=0, fencing_token=999)
+            db.add(state)
+        else:
+            state.fencing_token = 999
+            state.leader_instance = "old-leader"
+        await db.commit()
+
+    async def leader():
+        return True
+
+    async def token():
+        return 1000
+
+    monkeypatch.setattr(hub, "redis", object())
+    monkeypatch.setattr(hub, "is_leader", leader)
+    monkeypatch.setattr(hub, "get_fencing_token", token)
+
+    sim = BallSimulator(seed=23)
+    await sim.restore_from_db()
+    payload = await sim.step()
+    assert payload["seq"] == sim.seq
+
+    async with SessionLocal() as db:
+        state = await db.get(MatchState, "demo")
+        assert state is not None
+        assert state.fencing_token == 1000
