@@ -17,6 +17,28 @@ def test_startup_config_accepts_strong_explicit_values(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    ("database_url", "expected"),
+    [
+        (
+            "postgresql://user:pass@host/db?sslmode=require&channel_binding=require",
+            "postgresql+asyncpg://user:pass@host/db?ssl=require",
+        ),
+        (
+            "postgres://user:pass@host/db",
+            "postgresql+asyncpg://user:pass@host/db?ssl=require",
+        ),
+        (
+            "postgresql+asyncpg://user:pass@host/db?ssl=require&channel_binding=require",
+            "postgresql+asyncpg://user:pass@host/db?ssl=require",
+        ),
+    ],
+)
+def test_async_database_url_normalization(monkeypatch, database_url, expected):
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    assert config.get_database_url() == expected
+
+
+@pytest.mark.parametrize(
     ("attribute", "value", "message"),
     [
         ("JWT_SECRET", "", "JWT_SECRET is required"),

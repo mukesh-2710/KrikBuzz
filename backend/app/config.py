@@ -1,6 +1,7 @@
 """Runtime configuration loaded from environment variables."""
 import os
 import secrets
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 
 def get_database_url() -> str:
@@ -10,6 +11,24 @@ def get_database_url() -> str:
         url = "postgresql+asyncpg://" + url[len("postgres://"):]
     elif url.startswith("postgresql://") and "+asyncpg" not in url and "+psycopg" not in url:
         url = "postgresql+asyncpg://" + url[len("postgresql://"):]
+    if url.startswith("postgresql+asyncpg://"):
+        parsed = urlsplit(url)
+        params = parse_qsl(parsed.query, keep_blank_values=True)
+        normalized = []
+        ssl_value = None
+        for key, value in params:
+            if key == "sslmode":
+                ssl_value = value
+            elif key == "ssl":
+                ssl_value = value
+            elif key != "channel_binding":
+                normalized.append((key, value))
+        if ssl_value is not None:
+            normalized.append(("ssl", ssl_value))
+        else:
+            normalized.append(("ssl", "require"))
+        query = urlencode(normalized)
+        url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, parsed.fragment))
     return url
 
 
