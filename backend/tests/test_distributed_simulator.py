@@ -5,10 +5,16 @@ os.environ.setdefault("ADMIN_EMAIL", "admin@test.io")
 os.environ.setdefault("ADMIN_PASSWORD", "AdminPass123!")
 
 import pytest
+import asyncio
+import uuid
 from fastapi.testclient import TestClient
 
 from app.hub import MatchHub
 from app.main import app
+from app.main import start_simulator_for_lifespan
+from app.simulator import BallSimulator
+from app.db import MatchState, SessionLocal
+from sqlalchemy import select
 
 
 class FakeOwnerRedis:
@@ -16,16 +22,30 @@ class FakeOwnerRedis:
         self.values = {}
 
     async def eval(self, script, numkeys, key, *args):
-        owner = str(args[0])
+        owner = str(args[1]) if numkeys == 2 else str(args[0])
+        if "INCR" in script:
+            current = self.values.get(key)
+            if current is None:
+                self.values[key] = f"{owner}:1"
+                return 1
+            if str(current).startswith(owner + ":"):
+                return 1
+            return 0
+        if "PEXPIRE" in script:
+            current = self.values.get(key)
+            if current and str(current).startswith(owner + ":"):
+                return 1
+            return 0
         if "redis.call('DEL'" in script:
-            if self.values.get(key) == owner:
+            current = self.values.get(key)
+            if current and str(current).startswith(owner + ":"):
                 del self.values[key]
                 return 1
             return 0
         if "if redis.call('GET'" in script or "if redis.call('GET')" in script:
             current = self.values.get(key)
             if "PEXPIRE" in script and "return redis.call('DEL')" not in script:
-                if current == owner:
+                if current and str(current).startswith(owner + ":"):
                     return 1
                 return 0
             if "return redis.call('DEL')" in script:
@@ -36,9 +56,9 @@ class FakeOwnerRedis:
         if "not current" in script:
             current = self.values.get(key)
             if current is None:
-                self.values[key] = owner
+                self.values[key] = f"{owner}:1"
                 return 1
-            if current == owner:
+            if str(current).startswith(owner + ":"):
                 return 1
             return 0
         return 0
@@ -106,8 +126,9 @@ def test_admin_control_requires_admin_and_reaches_hub(monkeypatch):
     with TestClient(app) as client:
         fan_signup = client.post(
             "/api/auth/signup",
-            json={"email": "distributed_fan@x.io", "password": "Password123!", "name": "Fan"},
+            json={"email": f"distributed_fan_{uuid.uuid4().hex}@x.io", "password": "Password123!", "name": "Fan"},
         )
+        assert fan_signup.status_code == 201
         fan_token = fan_signup.json()["token"]
         fan_headers = {"Authorization": f"Bearer {fan_token}"}
         assert client.post(
@@ -115,3 +136,107 @@ def test_admin_control_requires_admin_and_reaches_hub(monkeypatch):
             json={"action": "step"},
             headers=fan_headers,
         ).status_code == 403
+
+        admin = client.post(
+            "/api/auth/login",
+            json={"email": os.environ["ADMIN_EMAIL"], "password": os.environ["ADMIN_PASSWORD"]},
+        ).json()
+        admin_headers = {"Authorization": f"Bearer {admin['token']}"}
+        response = client.post(
+            "/api/matches/demo/simulate",
+            json={"action": "step"},
+            headers=admin_headers,
+        )
+        assert response.status_code == 200
+        assert response.json()["seq"] == 42
+
+
+@pytest.mark.asyncio
+async def test_redis_startup_outage_does_not_start_local_simulator(monkeypatch):
+    from app.main import hub, sim
+
+    monkeypatch.setattr(hub, "_redis_configured", True)
+    monkeypatch.setattr(hub, "redis", None)
+    monkeypatch.setattr("app.main.SIM_AUTOSTART", True)
+
+    started = False
+
+    def start_local():
+        nonlocal started
+        started = True
+
+    async def set_running(_running):
+        return True
+
+    monkeypatch.setattr(sim, "start", start_local)
+    monkeypatch.setattr(hub, "set_sim_running", set_running)
+
+    await start_simulator_for_lifespan()
+    assert started is False
+
+
+@pytest.mark.asyncio
+async def test_simulator_loop_acquires_leadership_only_once(monkeypatch):
+    from app.main import hub
+
+    sim = BallSimulator(seed=11)
+    acquire_count = 0
+
+    async def acquire(ttl_seconds=10):
+        nonlocal acquire_count
+        acquire_count += 1
+        return True
+
+    async def running():
+        return True
+
+    async def leader():
+        return True
+
+    async def step():
+        return {"seq": 1}
+
+    async def stop_after_one(_seconds):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(hub, "acquire_leader_lock", acquire)
+    monkeypatch.setattr(hub, "is_sim_running", running)
+    monkeypatch.setattr(hub, "is_leader", leader)
+    monkeypatch.setattr(sim, "step", step)
+    monkeypatch.setattr("app.simulator.asyncio.sleep", stop_after_one)
+
+    with pytest.raises(asyncio.CancelledError):
+        await sim.loop()
+    assert acquire_count == 1
+
+
+@pytest.mark.asyncio
+async def test_stale_fencing_token_rejects_ball_commit(monkeypatch):
+    from app.main import hub
+
+    async with SessionLocal() as db:
+        state = (
+            await db.execute(select(MatchState).where(MatchState.match_id == "demo"))
+        ).scalar_one_or_none()
+        if state is None:
+            state = MatchState(match_id="demo", seq=0, fencing_token=999)
+            db.add(state)
+        else:
+            state.fencing_token = 999
+            state.leader_instance = "new-leader"
+        await db.commit()
+
+    async def leader():
+        return True
+
+    async def token():
+        return 998
+
+    monkeypatch.setattr(hub, "redis", object())
+    monkeypatch.setattr(hub, "is_leader", leader)
+    monkeypatch.setattr(hub, "get_fencing_token", token)
+
+    sim = BallSimulator(seed=17)
+    await sim.restore_from_db()
+    with pytest.raises(RuntimeError, match="Stale simulator leader"):
+        await sim.step()

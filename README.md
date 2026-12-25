@@ -21,8 +21,9 @@ python -m venv .venv
 pip install -r requirements.txt
 
 # Set env vars (see .env.example)
-$env:JWT_SECRET="replace-with-a-random-secret-at-least-32-characters"
-$env:ADMIN_EMAIL="admin@example.com"; $env:ADMIN_PASSWORD="ReplaceWithStrongAdmin123!"
+$env:JWT_SECRET="<private-random-32-plus-character-secret>"
+$env:ADMIN_EMAIL="<private-admin-email>"
+$env:ADMIN_PASSWORD="<private-admin-password>"
 uvicorn app.main:app --port 8000
 ```
 
@@ -44,7 +45,7 @@ docker compose up --build
 ```bash
 cd backend
 PYTHONPATH=. pytest -v
-python tests/load_test.py --http http://127.0.0.1:8000 --clients 50 --admin-email admin@example.com --admin-password ReplaceWithStrongAdmin123!
+python tests/load_test.py --http http://127.0.0.1:8000 --clients 50 --admin-email "<private-admin-email>" --admin-password "<private-admin-password>"
 ```
 
 ## Live Deployment & Verification
@@ -57,11 +58,17 @@ python tests/load_test.py --http http://127.0.0.1:8000 --clients 50 --admin-emai
 ## Environment Variables & Test Logins
 - Copy `.env.example` to `.env` (never commit `.env`).
 - **Fan account**: Sign up via `POST /api/auth/signup` or the UI (`role="fan"` enforced server-side).
-- **Admin account**: Bootstrapped on startup from `ADMIN_EMAIL` and `ADMIN_PASSWORD` env vars (`role="admin"`). For local dev/compose: `admin@example.com` / `ReplaceWithStrongAdmin123!`.
+- **Admin account**: Bootstrapped on startup from `ADMIN_EMAIL` and `ADMIN_PASSWORD` Render environment variables (`role="admin"`). Credentials are private and must not be committed or documented in real deployments.
 
 ## Database migrations
 
 The first Alembic revision represents the existing SQLAlchemy schema.
+
+Do not blindly stamp an existing Neon database. Stamp `0001_initial` only after
+confirming that the existing `create_all` tables and columns match the initial
+schema and that no migration version table exists. For a fresh Neon database,
+run `alembic upgrade head` directly. Existing databases should be inspected
+against the SQLAlchemy metadata and migrations before any stamp or upgrade.
 
 ```bash
 cd backend
@@ -73,12 +80,12 @@ alembic downgrade base
 alembic upgrade head
 ```
 
-Start with a strong `JWT_SECRET` (32+ characters) and bootstrap credentials:
+Start with a strong `JWT_SECRET` (32+ characters) and bootstrap credentials supplied through private environment variables:
 
 ```bash
-$env:JWT_SECRET="replace-with-a-random-secret-at-least-32-characters"
-$env:ADMIN_EMAIL="admin@example.com"
-$env:ADMIN_PASSWORD="ReplaceWithStrongAdmin123!"
+$env:JWT_SECRET="<private-random-32-plus-character-secret>"
+$env:ADMIN_EMAIL="<private-admin-email>"
+$env:ADMIN_PASSWORD="<private-admin-password>"
 uvicorn app.main:app --port 8000
 ```
 

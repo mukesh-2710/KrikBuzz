@@ -88,6 +88,23 @@ async def record_audit(
     await db.commit()
 
 
+async def start_simulator_for_lifespan() -> None:
+    if hub._redis_configured and not hub.redis:
+        logging.getLogger("krikbuzz.main").error(
+            "Redis is unavailable but REDIS_URL is configured; refusing to start the simulator"
+        )
+        await hub.set_sim_running(False)
+        return
+
+    await hub.set_sim_running(bool(SIM_AUTOSTART))
+    if not SIM_AUTOSTART:
+        return
+
+    if hub.redis:
+        await hub.acquire_leader_lock(ttl_seconds=max(10, int(sim.interval * 4)))
+    sim.start()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     validate_startup_config()
@@ -110,17 +127,7 @@ async def lifespan(app: FastAPI):
     hub.set_control_handler(sim.control)
     await hub.start()
     await sim.restore_from_db()
-    if hub.redis or not hub._redis_configured:
-        await hub.set_sim_running(bool(SIM_AUTOSTART))
-        if SIM_AUTOSTART:
-            if hub.redis:
-                await hub.acquire_leader_lock(ttl_seconds=max(10, int(sim.interval * 4)))
-            sim.start()
-    else:
-        logging.getLogger("krikbuzz.main").error(
-            "Redis is unavailable but REDIS_URL is configured; refusing to start the simulator"
-        )
-        await hub.set_sim_running(False)
+    await start_simulator_for_lifespan()
     yield
     await sim.stop_async()
     await hub.stop()

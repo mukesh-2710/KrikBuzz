@@ -6,8 +6,8 @@ import random
 from sqlalchemy import func, select
 
 from app.ai import generate_commentary, generate_innings_summary
-from app.config import SIM_INTERVAL, SIM_SEED
-from app.db import Ball, InningsSummary, Prediction, SessionLocal
+from app.config import INSTANCE_ID, SIM_INTERVAL, SIM_SEED
+from app.db import Ball, InningsSummary, MatchState, Prediction, SessionLocal
 from app.hub import hub
 from app.scoreboard import ball_to_dict, compute_over_summary, compute_scoreboard
 
@@ -135,6 +135,7 @@ class BallSimulator:
         self.nn = 1
         self.nx = 2
         self._step_lock = asyncio.Lock()
+        self._restored_for_leadership = False
         self.interval = SIM_INTERVAL
         self.new_innings()
 
@@ -281,12 +282,42 @@ class BallSimulator:
 
     async def step(self) -> dict:
         async with self._step_lock:
+            if hub.redis and not await hub.is_leader():
+                raise RuntimeError("Simulator leadership was lost before this step")
+
             ball_data, over_done, innings_end = self.apply(self.roll())
-            self.seq += 1
             current_inn = ball_data["innings"]
             prev_runs_for_inn = self.prev if current_inn % 2 == 0 else None
 
             async with SessionLocal() as db:
+                state = (
+                    await db.execute(select(MatchState).where(MatchState.match_id == "demo").with_for_update())
+                ).scalar_one_or_none()
+                if state is None:
+                    state = MatchState(match_id="demo", seq=0)
+                    db.add(state)
+                    await db.flush()
+
+                max_seq = (
+                    await db.execute(select(func.max(Ball.seq)).where(Ball.match_id == "demo"))
+                ).scalar() or 0
+                state.seq = max(int(state.seq), int(max_seq))
+
+                token = await hub.get_fencing_token()
+                if hub.redis:
+                    if token is None:
+                        await db.rollback()
+                        await self.restore_from_db()
+                        raise RuntimeError("Simulator fencing token unavailable")
+                    if state.fencing_token is not None and state.fencing_token != token:
+                        await db.rollback()
+                        await self.restore_from_db()
+                        raise RuntimeError("Stale simulator leader rejected by fencing guard")
+                    state.fencing_token = token
+                    state.leader_instance = INSTANCE_ID
+
+                state.seq += 1
+                self.seq = int(state.seq)
                 b = Ball(match_id="demo", seq=self.seq, **ball_data)
                 db.add(b)
                 await db.commit()
@@ -320,12 +351,17 @@ class BallSimulator:
     async def loop(self) -> None:
         while True:
             try:
-                if (
-                    await hub.acquire_leader_lock(ttl_seconds=max(10, int(self.interval * 4)))
-                    and await hub.is_sim_running()
-                    and await hub.renew_leader_lock(ttl_seconds=max(10, int(self.interval * 4)))
-                ):
+                owns_leadership = await hub.acquire_leader_lock(ttl_seconds=max(10, int(self.interval * 4)))
+                if owns_leadership and not await hub.is_sim_running():
+                    if self._restored_for_leadership:
+                        self._restored_for_leadership = False
+                elif owns_leadership:
+                    if not self._restored_for_leadership:
+                        await self.restore_from_db()
+                        self._restored_for_leadership = True
                     await self.step()
+                else:
+                    self._restored_for_leadership = False
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -342,6 +378,8 @@ class BallSimulator:
                 await hub.acquire_leader_lock(ttl_seconds=max(10, int(self.interval * 4)))
             if not await hub.set_sim_running(True):
                 return {"ok": False, "error": "Could not persist simulator state"}
+            await self.restore_from_db()
+            self._restored_for_leadership = True
             self.start()
             return {
                 "ok": True,
@@ -354,6 +392,7 @@ class BallSimulator:
             await hub.set_sim_running(False)
             await self.stop_async()
             await hub.release_leader_lock()
+            self._restored_for_leadership = False
             return {
                 "ok": True,
                 "running": bool(self.task),
@@ -362,8 +401,11 @@ class BallSimulator:
                 "clients": len(hub.subs["demo"]),
             }
         if action == "step":
-            if not await hub.renew_leader_lock(ttl_seconds=max(10, int(self.interval * 4))):
+            if not await hub.acquire_leader_lock(ttl_seconds=max(10, int(self.interval * 4))):
                 return {"ok": False, "error": "This instance is not the active simulator leader"}
+            if not self._restored_for_leadership:
+                await self.restore_from_db()
+                self._restored_for_leadership = True
             ball = await self.step()
             return {
                 "ok": True,

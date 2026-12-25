@@ -128,17 +128,26 @@ class MatchHub:
         ttl_ms = max(1000, ttl_seconds * 1000)
         script = """
         local current = redis.call('GET', KEYS[1])
+        local owner_prefix = ARGV[1] .. ':'
         if not current then
-            redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
+            local token = redis.call('INCR', KEYS[2])
+            redis.call('SET', KEYS[1], owner_prefix .. token, 'PX', ARGV[2])
             return 1
-        elseif current == ARGV[1] then
+        elseif string.sub(current, 1, string.len(owner_prefix)) == owner_prefix then
             redis.call('PEXPIRE', KEYS[1], ARGV[2])
             return 1
         end
         return 0
         """
         try:
-            return bool(await self.redis.eval(script, 1, key, INSTANCE_ID, ttl_ms))
+            return bool(await self.redis.eval(
+                script,
+                2,
+                key,
+                "krikbuzz:sim:fencing",
+                INSTANCE_ID,
+                ttl_ms,
+            ))
         except Exception as exc:
             logger.warning("Redis leader acquire failed; refusing to run simulator: %s", exc)
             return False
@@ -148,7 +157,9 @@ class MatchHub:
             return not self._redis_configured
         key = "krikbuzz:sim:leader"
         script = """
-        if redis.call('GET', KEYS[1]) == ARGV[1] then
+        local current = redis.call('GET', KEYS[1])
+        local owner_prefix = ARGV[1] .. ':'
+        if current and string.sub(current, 1, string.len(owner_prefix)) == owner_prefix then
             redis.call('PEXPIRE', KEYS[1], ARGV[2])
             return 1
         end
@@ -163,15 +174,32 @@ class MatchHub:
         if not self.redis:
             return not self._redis_configured
         try:
-            return await self.redis.get("krikbuzz:sim:leader") == INSTANCE_ID
+            current = await self.redis.get("krikbuzz:sim:leader")
+            return bool(current and str(current).startswith(f"{INSTANCE_ID}:"))
         except Exception:
             return False
+
+    async def get_fencing_token(self) -> int | None:
+        if not self.redis:
+            return None
+        try:
+            current = await self.redis.get("krikbuzz:sim:leader")
+            if not current:
+                return None
+            owner, sep, token = str(current).partition(":")
+            if sep and owner == INSTANCE_ID:
+                return int(token)
+        except (TypeError, ValueError):
+            pass
+        return None
 
     async def release_leader_lock(self) -> bool:
         if not self.redis:
             return True
         script = """
-        if redis.call('GET', KEYS[1]) == ARGV[1] then
+        local current = redis.call('GET', KEYS[1])
+        local owner_prefix = ARGV[1] .. ':'
+        if current and string.sub(current, 1, string.len(owner_prefix)) == owner_prefix then
             return redis.call('DEL', KEYS[1])
         end
         return 0
