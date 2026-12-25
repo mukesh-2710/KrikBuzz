@@ -53,6 +53,15 @@ class Ball(Base):
     )
 
 
+class MatchState(Base):
+    __tablename__ = "match_state"
+
+    match_id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    seq: Mapped[int] = mapped_column(Integer, default=0)
+    fencing_token: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    leader_instance: Mapped[str | None] = mapped_column(String(80), nullable=True)
+
+
 class Prediction(Base):
     __tablename__ = "predictions"
 

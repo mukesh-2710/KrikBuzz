@@ -28,9 +28,10 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://kb:kb@db/kb
       REDIS_URL: redis://redis:6379/0
-      JWT_SECRET: local-dev-secret-change
-      ADMIN_EMAIL: admin@example.com
-      ADMIN_PASSWORD: AdminPass123
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8000,http://127.0.0.1:8000,http://localhost:8001,http://127.0.0.1:8001}
       SIM_AUTOSTART: "1"
 
   app2:
@@ -44,7 +45,8 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://kb:kb@db/kb
       REDIS_URL: redis://redis:6379/0
-      JWT_SECRET: local-dev-secret-change
-      ADMIN_EMAIL: admin@example.com
-      ADMIN_PASSWORD: AdminPass123
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8000,http://127.0.0.1:8000,http://localhost:8001,http://127.0.0.1:8001}
       SIM_AUTOSTART: "1"
